@@ -28,7 +28,19 @@ Open the terminal's local URL under `/mycraft/`. Use Settings to change sensitiv
 | E | Open the inventory. Press a number and click a block to assign it. |
 | Esc or P | Pause, share or save and quit |
 
-Select Water to target and remove water. Other blocks target the ground underneath it. Water stays where you place it. A full day lasts 15 minutes of play.
+A full day lasts 15 minutes of play.
+
+## Water
+
+Choose **Water** in the inventory and right-click to place a source. Water falls until it lands, then spreads up to seven blocks on a level surface. Another drop starts a new stretch. Dig a channel to guide the stream. Water can wash away flowers and tall grass.
+
+- With Water selected, left-click a water block to remove it. A gap in a lake refills from its neighbours. Remove an isolated source and its stream recedes.
+- Select a solid block to aim through water at the bed. Right-click to build a dam. Water supplied from the other side will stay.
+- Try [Waterworks](docs/playtest/waterworks.mycraft) via **My Worlds → Import World**. The crosshair starts on the red brick gate. Break it to fill the pool, then right-click in the same spot to stop the waterfall. If prompted to click to look, click once to activate the camera first.
+
+![Water pouring from the opened gate into the stone basin](docs/playtest/waterworks.jpg)
+
+Opening an older world keeps its layout intact. Generated lakes and previously placed water act as sources when nearby blocks change. Flow pauses outside loaded chunks and resumes when you return. Saves and exports include the current stream and any pending updates. Use this build or newer to open worlds with flowing water.
 
 ## Saves and sharing
 
@@ -54,6 +66,6 @@ With the preview running at [the local project path](http://127.0.0.1:4173/mycra
 
 ## Development and deployment
 
-Block IDs in `src/blocks.ts` are saved in world files. Append new definitions to preserve existing IDs. The terrain generator and texture atlas are in `src/world.ts` and `src/art.ts`. A worker generates 16 × 80 × 16 chunks and batches exposed faces. The renderer rebuilds affected chunks when the player changes a block.
+Block IDs in `src/blocks.ts` are saved in world files. Append new definitions to preserve existing IDs. The terrain generator and texture atlas are in `src/world.ts` and `src/art.ts`. A worker generates 16 × 80 × 16 chunks and batches exposed faces. Water updates in `src/water.ts` run in bounded batches every 100 ms while there is work. Cell IDs 240–247 are reserved for flow. The renderer batches water changes before rebuilding affected chunks.
 
 Use feature branches and request owner review before merging into `master`. The Pages workflow is manual and restricted to `master`. It requires Pages enabled with GitHub Actions as the source. Confirm hosting and visibility with the owner before publishing.

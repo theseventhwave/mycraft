@@ -2,6 +2,7 @@
 // of the developer's browser, including across the restart below.
 import { chromium } from 'playwright'
 import { testTrackpad } from './trackpad.mjs'
+import { isFlow, FLOW, BRICK } from '../src/blocks.ts'
 import { parseSave } from '../src/save.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -44,6 +45,94 @@ const data = async (p) =>
         }
       }),
   )
+async function testWater(browser) {
+  const ctx = await browser.newContext()
+  await ctx.addInitScript(() => {
+    localStorage.setItem('mycraft.stats', 'true')
+    localStorage.setItem('mycraft.distance', '3')
+  })
+  const p = await visit(ctx)
+  const play = async () => {
+    await p.locator('.world button.primary').first().click()
+    await p.waitForFunction(() => !!document.pointerLockElement)
+    await p.waitForSelector('#toast:empty', { state: 'attached' })
+  }
+  const quit = async () => {
+    await p.keyboard.press('Escape')
+    await p.click('#quit')
+    await p.waitForSelector('#new')
+    const [s] = await data(p)
+    return parseSave(JSON.stringify(s))
+  }
+  const click = async (button) => {
+    await p.mouse.down({ button })
+    await p.mouse.up({ button })
+  }
+  await p.click('#worlds')
+  await p.setInputFiles('#file', 'docs/playtest/waterworks.mycraft')
+  await play()
+  // Break the brick gate, then save before the waterfall has reached the pool.
+  await click('left')
+  const partial = await quit()
+  assert.ok(partial.water.length)
+  await p.reload()
+  await p.click('#worlds')
+  await play()
+  // Rise above trees before flying beyond the streaming radius and back.
+  const travel = async (key, axis, goal, direction) => {
+    await p.keyboard.down(key)
+    await p.waitForFunction(
+      ([axis, goal, direction]) => {
+        const coordinates = document
+          .querySelector('#stats')
+          .textContent.split('XYZ ')[1]
+          .trim()
+          .split(/\s+/)
+        return (Number(coordinates[axis]) - goal) * direction >= 0
+      },
+      [axis, goal, direction],
+      { timeout: 20000 },
+    )
+    await p.keyboard.up(key)
+  }
+  await p.keyboard.down('Control')
+  await travel('Space', 1, 65, 1)
+  await travel('w', 2, -82, -1)
+  await travel('s', 2, 18, 1)
+  await p.keyboard.up('Control')
+  const filled = await quit()
+  assert.deepEqual(filled.water, [])
+  assert.ok(filled.edits.some((e) => e.join() === [2, 25, 15, FLOW].join()))
+  assert.ok(filled.edits.some(([x, y, z, id]) => x === 5 && y === 23 && z === 17 && isFlow(id)))
+  // Restore the original camera to aim exactly at the gate in a portable copy.
+  const old = JSON.parse(await readFile('docs/playtest/waterworks.mycraft', 'utf8'))
+  await p.click('#worlds')
+  await p.setInputFiles('#file', {
+    name: 'filled.mycraft',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...filled, player: old.player })),
+  })
+  await p.locator('.world').nth(1).waitFor()
+  await play()
+  await click('right')
+  // Observe the first settled autosave of the newly closed gate.
+  let closed
+  const until = Date.now() + 16000
+  while (!closed && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    closed = (await data(p)).find(
+      (w) =>
+        w.name === filled.name + ' (copy)' &&
+        !w.water.length &&
+        w.edits.some((e) => e.join() === [0, 27, 15, BRICK].join()),
+    )
+  }
+  assert.ok(closed, 'gate did not settle and autosave')
+  assert.ok(!closed.edits.some((e) => isFlow(e[3])))
+  await ctx.close()
+  console.log('Waterworks passed mid-flow reload, chunk eviction, portable copy, dam and drainage.')
+}
+
 async function testPreferences(browser) {
   for (const mode of ['denied', 'quota', 'invalid']) {
     const ctx = await browser.newContext()
@@ -334,6 +423,7 @@ try {
   const browser = await chromium.launch(options)
   const file = join(dir, 'house.mycraft')
   try {
+    await testWater(browser)
     await testMouseButtons(browser, true)
     await testMouseButtons(browser, false)
     await testLegacyBackup(browser)
