@@ -1,5 +1,5 @@
 // A rejected/unsupported pointer lock must never trap the game in a retry loop.
-// In drag mode only a stationary left click breaks a block.
+// Without lock, the first click engages free look and never edits the world.
 export function mouseLook(
   canvas: HTMLCanvasElement,
   options: {
@@ -16,33 +16,45 @@ export function mouseLook(
   let timer = 0
   let drag: { x: number; y: number; suppressBreak: boolean } | undefined
 
+  let cursor: { x: number; y: number } | undefined
+  let edgeX = 0
+  let edgeY = 0
+
+  function release() {
+    drag = undefined
+    cursor = undefined
+    edgeX = edgeY = 0
+    canvas.style.cursor = ''
+    options.hint.hidden = true
+  }
   function reset() {
     attempt++
     clearTimeout(timer)
-    drag = undefined
-    options.hint.hidden = true
+    release()
     if (document.pointerLockElement === canvas) document.exitPointerLock()
     locked = false
   }
-  function useDrag(reason?: unknown) {
+  function useFallback(reason?: unknown) {
     if (!options.playing() || document.pointerLockElement === canvas) return
-    if (reason && !fallback) console.warn('Mouse capture unavailable. Using drag controls.', reason)
+    if (reason && !fallback) console.warn('Mouse capture unavailable. Using click-to-look.', reason)
     clearTimeout(timer)
     fallback = true
+    if (cursor) return
+    options.hint.textContent = 'Click to look around · P to pause'
     options.hint.hidden = false
   }
   function begin() {
     if (fallback) {
-      useDrag()
+      useFallback()
       return
     }
     if (!canvas.requestPointerLock) {
-      useDrag('Pointer lock unsupported')
+      useFallback('Pointer lock unsupported')
       return
     }
     const request = ++attempt
     const denied = (error: unknown) => {
-      if (request === attempt) useDrag(error)
+      if (request === attempt) useFallback(error)
     }
     timer = window.setTimeout(() => denied('Pointer lock timed out'), 1500)
     try {
@@ -51,7 +63,7 @@ export function mouseLook(
       denied(error)
     }
   }
-  document.addEventListener('pointerlockerror', () => useDrag('Pointer lock error'))
+  document.addEventListener('pointerlockerror', () => useFallback('Pointer lock error'))
   document.addEventListener('pointerlockchange', () => {
     if (document.pointerLockElement === canvas) {
       if (!options.playing()) {
@@ -60,8 +72,7 @@ export function mouseLook(
       }
       clearTimeout(timer)
       locked = true
-      drag = undefined
-      options.hint.hidden = true
+      release()
     } else if (locked) {
       locked = false
       if (options.playing()) options.pause()
@@ -88,12 +99,23 @@ export function mouseLook(
     }
   }
   window.addEventListener('mousemove', (e) => {
-    if (!options.playing()) return
-    if (document.pointerLockElement === canvas) {
+    if (options.playing() && document.pointerLockElement === canvas)
       options.turn(e.movementX, e.movementY)
+  })
+  // Use one movement stream per mode. iPad trackpads can send pointermove
+  // without mousemove, while desktop browsers commonly send both.
+  canvas.onpointermove = (e) => {
+    if (!options.playing() || document.pointerLockElement || e.pointerType !== 'mouse') return
+    if (!drag) {
+      if (cursor) {
+        options.turn((e.clientX - cursor.x) * 2.5, (e.clientY - cursor.y) * 2.5)
+        cursor = { x: e.clientX, y: e.clientY }
+        edgeX = edge(cursor.x, window.innerWidth)
+        edgeY = edge(cursor.y, window.innerHeight)
+        canvas.style.cursor = edgeX || edgeY ? 'move' : 'none'
+      }
       return
     }
-    if (!drag) return
     if (!(e.buttons & 1)) {
       drag = undefined
       return
@@ -105,15 +127,43 @@ export function mouseLook(
     drag.x = e.clientX
     drag.y = e.clientY
     options.turn(dx, dy)
-  })
+    if (cursor) {
+      cursor = { x: drag.x, y: drag.y }
+      edgeX = edgeY = 0
+    }
+  }
   window.addEventListener('mouseup', (e) => {
     if (!drag || e.button !== 0) return
     const click = !drag.suppressBreak && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4
     drag = undefined
-    if (click && options.playing()) options.interact(0)
+    if (!click || !options.playing()) return
+    if (cursor) {
+      options.interact(0)
+      return
+    }
+    cursor = { x: e.clientX, y: e.clientY }
+    canvas.style.cursor = 'none'
+    options.hint.textContent = 'Move to look · Edges keep turning · P to pause'
   })
-  canvas.onpointercancel = () => {
-    drag = undefined
+  function leave() {
+    if (!fallback || document.pointerLockElement || !options.playing()) return
+    release()
+    useFallback()
   }
-  return { begin, reset }
+  canvas.onpointercancel = leave
+  canvas.onpointerleave = leave
+
+  // Browsers without pointer lock cannot recenter the system cursor.
+  // Continue turning in the outer strip until the pointer moves back in.
+  function edge(position: number, size: number) {
+    const margin = 32
+    if (position < margin) return position / margin - 1
+    if (position > size - margin) return 1 - (size - position) / margin
+    return 0
+  }
+  function update(dt: number) {
+    if (drag || (!edgeX && !edgeY) || !options.playing() || document.pointerLockElement) return
+    options.turn(edgeX * 1100 * dt, edgeY * 1100 * dt)
+  }
+  return { begin, reset, update }
 }

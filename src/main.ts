@@ -244,14 +244,14 @@ function controls() {
       [
         ['W A S D', 'Move'],
         ['Mouse', 'Look around'],
-        ['If capture fails', 'Drag to look'],
+        ['Without capture', 'Click once, then move'],
         ['Space', 'Jump / fly up / swim'],
         ['Double Space', 'Toggle flight'],
         ['Shift / Ctrl', 'Sneak or descend / sprint'],
         ['Left / Right click', 'Break / place'],
         ['Middle click', 'Pick block'],
         ['1 – 9 / Wheel', 'Change slot'],
-        ['E / Esc', 'Inventory / pause'],
+        ['E / Esc or P', 'Inventory / pause'],
       ]
         .map(([a, b]) => '<span>' + a + '</span><span>' + b + '</span>')
         .join('') +
@@ -457,7 +457,7 @@ addEventListener('keydown', (e) => {
     if (mode === 'play') e.preventDefault()
     return
   }
-  if (e.code === 'Escape') {
+  if (e.code === 'Escape' || (e.code === 'KeyP' && (mode === 'play' || mode === 'pause'))) {
     if (mode === 'play') pause()
     else if (mode === 'inventory' || mode === 'pause') resume()
     else back()
@@ -524,7 +524,7 @@ const look = mouseLook(canvas, {
   turn,
   interact,
   pause,
-  hint: $('#drag'),
+  hint: $('#look-hint'),
 })
 readSettings()
 home()
@@ -546,6 +546,7 @@ function frame(now: number) {
     return
   }
   if (mode !== 'play') return
+  look.update(dt)
   const p = world.player
   land.stream(p.x, p.z, distance)
   if (land.chunks.size >= 9) {

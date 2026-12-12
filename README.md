@@ -13,7 +13,9 @@ npm ci
 npm run dev
 ```
 
-Open the terminal's local URL under `/mycraft/`. If the browser refuses mouse capture, hold the left button and drag to look around. A stationary click still breaks the targeted block. Use Settings to change sensitivity, view distance (3–9 chunks), and the coordinates and FPS display.
+Open the terminal's local URL under `/mycraft/`. Use Settings to change sensitivity, view distance (3–9 chunks), and the coordinates and FPS display.
+
+**iPad with a keyboard and trackpad, or any browser without mouse capture** — Click once inside the game, then move the pointer to look around. Keep the pointer near an edge to keep turning. Move it back toward the middle to stop. The first click activates the camera and the next click breaks a block. Press **P** to pause. Click back in after resuming or leaving the canvas.
 
 | Input | Action |
 | --- | --- |
@@ -24,7 +26,7 @@ Open the terminal's local URL under `/mycraft/`. If the browser refuses mouse ca
 | Left / right / middle click | Break / place / pick a block |
 | 1–9 or wheel | Select a slot |
 | E | Open the inventory. Press a number and click a block to assign it. |
-| Esc | Pause, share or save and quit |
+| Esc or P | Pause, share or save and quit |
 
 Select Water to target and remove water. Other blocks target the ground underneath it. Water stays where you place it. A full day lasts 15 minutes of play.
 
@@ -48,7 +50,7 @@ npm run build
 npm run preview -- --host 127.0.0.1
 ```
 
-With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles. For the optional 250,000-edit autosave check, run `CHROME_CHANNEL=chrome node tests/autosave.mjs` against the same preview.
+With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles. For the iPad trackpad check in WebKit, run `npx playwright install webkit` and `node tests/trackpad.mjs` against the same preview. For the optional 250,000-edit autosave check, run `CHROME_CHANNEL=chrome node tests/autosave.mjs` against the same preview.
 
 ## Development and deployment
 

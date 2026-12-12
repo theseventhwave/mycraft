@@ -1,6 +1,7 @@
 // Run against the production preview. The profile is temporary and independent
 // of the developer's browser, including across the restart below.
 import { chromium } from 'playwright'
+import { testTrackpad } from './trackpad.mjs'
 import { parseSave } from '../src/save.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -106,7 +107,7 @@ async function testDrag(browser) {
   await p.click('#new')
   await p.fill('#seed', 'Lake150')
   await p.click('#start')
-  await p.waitForSelector('#drag')
+  await p.waitForSelector('#look-hint')
   await p.waitForSelector('#toast:empty', { state: 'attached' })
   await p.mouse.move(500, 40)
   await p.mouse.down()
@@ -115,7 +116,8 @@ async function testDrag(browser) {
   await p.keyboard.press('Escape')
   await p.waitForSelector('#resume')
   await p.click('#resume')
-  await p.waitForSelector('#drag')
+  await p.waitForSelector('#look-hint')
+  await p.mouse.click(500, 300) // Engage without breaking the targeted block.
   await p.mouse.click(500, 300)
   await p.keyboard.press('Escape')
   await p.click('#quit')
@@ -153,7 +155,7 @@ async function testMouseButtons(browser, drag) {
   await installLegacy(p, world)
   await p.click('#worlds')
   await p.click('.world button.primary')
-  if (drag) await p.waitForSelector('#drag')
+  if (drag) await p.waitForSelector('#look-hint')
   else await p.waitForFunction(() => !!document.pointerLockElement)
   await p.waitForFunction(() => parseInt(document.querySelector('#stats').textContent) > 0)
   if (drag) await p.mouse.move(500, 300)
@@ -338,6 +340,7 @@ try {
     await testDelayedSave(browser)
     await testConflict(browser)
     await testDrag(browser)
+    await testTrackpad(browser, base)
     await testPreferences(browser)
     const p = await visit(await browser.newContext())
     await p.click('#new')

@@ -383,7 +383,7 @@ input[type='checkbox'] {
     font-size: 24px;
   }
 }
-#drag {
+#look-hint {
   position: fixed;
   left: 50%;
   bottom: min(calc(10vw + 72px), 138px);
