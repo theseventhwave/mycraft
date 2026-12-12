@@ -46,9 +46,24 @@ document.head.append(fav)
 let mode = 'home',
   world: Save | undefined,
   land: Landscape
-let distance = Number(localStorage.getItem('distance')) || 5
-let sensitivity = Number(localStorage.getItem('sensitivity')) || 5
-let stats = localStorage.getItem('stats') === 'true'
+let distance = 5,
+  sensitivity = 5,
+  stats = false
+const settingsWarning =
+  'Browser settings storage unavailable. Preferences will last for this tab only.'
+function settingNumber(key: string, min: number, max: number) {
+  const n = Number(localStorage.getItem('mycraft.' + key))
+  return Number.isInteger(n) && n >= min && n <= max ? n : 5
+}
+function readSettings() {
+  try {
+    distance = settingNumber('distance', 3, 9)
+    sensitivity = settingNumber('sensitivity', 1, 10)
+    stats = localStorage.getItem('mycraft.stats') === 'true'
+  } catch {
+    toast(settingsWarning)
+  }
+}
 let timer = 0
 function toast(message: string) {
   $('#toast').textContent = message
@@ -250,10 +265,14 @@ function settings() {
     sensitivity = +($('#sensitivity') as HTMLInputElement).value
     stats = ($('#debug') as HTMLInputElement).checked
     $('#chunks').textContent = distance + ' chunks'
-    for (const [k, v] of Object.entries({ distance, sensitivity, stats }))
-      localStorage.setItem(k, String(v))
+    try {
+      for (const [k, v] of Object.entries({ distance, sensitivity, stats }))
+        localStorage.setItem('mycraft.' + k, String(v))
+    } catch {
+      toast(settingsWarning)
+    }
   }
-  update()
+  $('#chunks').textContent = distance + ' chunks'
   screen.querySelectorAll('input').forEach((e) => (e.oninput = update))
   click('back', back)
 }
@@ -494,6 +513,7 @@ const look = mouseLook(canvas, {
   pause,
   hint: $('#drag'),
 })
+readSettings()
 home()
 const seed = new URL(location.href).searchParams.get('seed')
 if (seed) newWorld(seed.slice(0, 64))

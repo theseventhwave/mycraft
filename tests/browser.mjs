@@ -42,6 +42,56 @@ const data = async (p) =>
         }
       }),
   )
+async function testPreferences(browser) {
+  for (const mode of ['denied', 'quota', 'invalid']) {
+    const ctx = await browser.newContext()
+    await ctx.addInitScript((mode) => {
+      if (mode === 'denied') {
+        Object.defineProperty(window, 'localStorage', {
+          get() {
+            throw new DOMException('Denied', 'SecurityError')
+          },
+        })
+      } else if (mode === 'quota') {
+        Storage.prototype.setItem = () => {
+          throw new DOMException('Full', 'QuotaExceededError')
+        }
+      } else {
+        localStorage.setItem('distance', '3.5')
+        if (!localStorage.getItem('mycraft.distance'))
+          localStorage.setItem('mycraft.distance', '3.5')
+        localStorage.setItem('mycraft.sensitivity', 'Infinity')
+      }
+    }, mode)
+    const p = await visit(ctx)
+    await p.click('#settings')
+    assert.equal(await p.inputValue('#distance'), '5')
+    assert.equal(await p.inputValue('#sensitivity'), '5')
+    await p.locator('#distance').press('Home')
+    if (mode !== 'invalid') await p.getByText(/settings storage unavailable/).waitFor()
+    await p.click('#back')
+    if (mode === 'invalid') {
+      assert.deepEqual(
+        await p.evaluate(() => [
+          localStorage.getItem('distance'),
+          localStorage.getItem('mycraft.distance'),
+        ]),
+        ['3.5', '3'],
+      )
+      await p.evaluate(() => localStorage.setItem('mycraft.distance', '100000'))
+      await p.reload()
+      await p.click('#settings')
+      assert.equal(await p.inputValue('#distance'), '5')
+    } else {
+      await p.click('#settings')
+      assert.equal(await p.inputValue('#distance'), '3')
+    }
+    await p.click('#back')
+    await p.waitForSelector('#new')
+    await ctx.close()
+  }
+  console.log('Settings work with blocked reads, failed writes and invalid stored values.')
+}
 async function testDrag(browser) {
   const ctx = await browser.newContext()
   await ctx.addInitScript(() => {
@@ -134,6 +184,7 @@ try {
   try {
     await testConflict(browser)
     await testDrag(browser)
+    await testPreferences(browser)
     const p = await visit(await browser.newContext())
     await p.click('#new')
     await p.fill('#name', 'Test build')
