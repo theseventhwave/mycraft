@@ -38,16 +38,16 @@ export class Terrain {
   height(x: number, z: number) {
     const n = this.noise
     if (this.panorama) {
-      const lake = 29 - Math.hypot((x + 4) * 1.05, (z + 19) * 0.94)
+      const lake = 36 - Math.hypot((x + 4) * 0.91, (z + 23) * 0.91)
       const island = Math.hypot((x - 17) * 0.88, (z + 24) * 0.85)
       const far = Math.max(0, Math.min(1, (-z - 37) / 38))
       const shore = 30 - Math.max(0, lake) * 1.4 + n(x / 19, z / 21) * 2
-      const ridge = far * (15 + 11 * n(x / 28, z / 34) + 6 * n(x / 12, z / 18))
+      const ridge = far * (11 + 12 * n(x / 28, z / 34) + 6 * n(x / 12, z / 18))
       return Math.floor(
         Math.max(
           shore + ridge,
           Math.min(25, 30 - island * 0.57),
-          30.2 - Math.max(0, 10 - z) * 0.88 + n(x / 7, z / 8) * 0.7,
+          31 - Math.max(0, 8 - z) * 1.5 + n(x / 7, z / 8) * 0.7,
         ),
       )
     }
@@ -110,13 +110,13 @@ export class Terrain {
           if (this.panorama && y < h - 1) id = B.STONE
           put(x, y, z, id)
         }
-        if (h > SEA + 1 && h < 36 && r < 0.22)
+        if (h > SEA + 1 && h < 36 && r < 0.16 && (!this.panorama || z < 7))
           put(x, h + 1, z, r < 0.034 ? B.POPPY : r < 0.067 ? B.DAISY : B.WEED)
       }
     for (let z = oz - 3; z <= oz + SIZE + 2; z++)
       for (let x = ox - 3; x <= ox + SIZE + 2; x++) {
         const r = hash(z + this.offset, x + 129)
-        if (r > 0.025) continue
+        if (r > (this.panorama ? 0.013 : 0.017)) continue
         const y = this.height(x, z) + 1
         if (y < 25 || y > 38 || (this.panorama && (z > 0 || Math.hypot(x - 13, z + 20) < 10)))
           continue
@@ -139,7 +139,19 @@ export class Terrain {
                 put(x + u, j, z + v, pine ? B.PINE : B.LEAVES, true)
         }
       }
-    if (this.panorama) cabin(put)
+    if (this.panorama) {
+      cabin(put)
+      for (const [x, z, id] of [
+        [3, 8, B.DAISY],
+        [4, 8, B.POPPY],
+        [2, 8, B.POPPY],
+        [-4, 8, B.DAISY],
+        [-2, 8, B.WEED],
+        [1, 8, B.WEED],
+        [-3, 9, B.POPPY],
+      ])
+        put(x, this.height(x, z) + 1, z, id)
+    }
     for (const e of edits) put(...e)
     return a
   }
@@ -172,7 +184,9 @@ function cabin(put: (x: number, y: number, z: number, b: number) => void) {
       put(x, roof, z, B.BRICK)
       put(x, roof - 1, z, z === -19 ? B.LOG : B.BRICK)
     }
-  for (let y = 33; y < 37; y++) put(15, y, -25, 9)
+  for (let y = 33; y < 39; y++) put(15, y, -25, 9)
+  for (let x = 9; x <= 17; x++) put(x, 30, -19, B.LOG)
+  put(13, 32, -19, B.CRYSTAL)
   for (let z = -19; z <= -13; z++)
     for (let x = 13; x <= 14; x++) {
       put(x, 26, z, 0)

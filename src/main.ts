@@ -1,0 +1,482 @@
+import './style.css'
+import { Vector3 } from 'three'
+import { logo } from './logo.ts'
+import { icons } from './art.ts'
+import { blocks, WATER } from './blocks.ts'
+import { camera, renderer, draw, Landscape, highlight, burst } from './view.ts'
+import { Movement, pick, intersects } from './player.ts'
+import { create, parseSave, save, list, limit, type Save } from './save.ts'
+
+const $ = (s: string) => document.querySelector<HTMLElement>(s)!
+const canvas = renderer.domElement,
+  screen = $('#screen'),
+  hud = $('#hud'),
+  moves = new Movement()
+const paths: Record<string, string> = {
+  new: 'M3 1h2v1h2v1h2v1h2v1h2v1h2v4h-2v1h-2v1H9v1H7v1H5v1H3Z',
+  worlds: 'M1 3h6v2h8v9H1ZM3 7v5h10V7Z',
+  controls: 'M0 3h16v10H0ZM2 5v2h2V5ZM5 5v2h2V5ZM8 5v2h2V5ZM11 5v2h3V5ZM4 9v2h8V9Z',
+  settings:
+    'M6 0h4v2h2V1h2v2h1v2h-1v1h2v4h-2v2h1v2h-3v-1h-2v3H6v-3H4v1H1v-2h1v-2H0V6h2V4H1V2h3v1h2ZM6 5v1H5v4h1v1h4v-1h1V6h-1V5Z',
+  full: 'M1 1h5v2H3v3H1ZM10 1h5v5h-2V3h-3ZM1 10h2v3h3v2H1ZM13 10h2v5h-5v-2h3Z',
+}
+const icon = (id: string) =>
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="' +
+  paths[id] +
+  '"/></svg>'
+const button = (id: string, name: string, primary = false, image = false) =>
+  '<button id="' +
+  id +
+  '" class="' +
+  (primary ? 'primary' : '') +
+  '">' +
+  (image ? icon(id) : '') +
+  name +
+  '</button>'
+const click = (id: string, fn: () => void) => ($('#' + id).onclick = fn)
+const title = logo()
+const fav = document.createElement('link')
+fav.rel = 'icon'
+fav.href = icons[1]
+document.head.append(fav)
+let mode = 'home',
+  world: Save | undefined,
+  land: Landscape
+let distance = Number(localStorage.getItem('distance')) || 5
+let sensitivity = Number(localStorage.getItem('sensitivity')) || 5
+let stats = localStorage.getItem('stats') === 'true'
+let timer = 0
+function toast(message: string) {
+  $('#toast').textContent = message
+  clearTimeout(timer)
+  timer = window.setTimeout(() => ($('#toast').textContent = ''), 2800)
+}
+function panel(next: string, heading: string, content: string) {
+  mode = next
+  screen.className = ''
+  hud.hidden = true
+  moves.clear()
+  if (document.pointerLockElement) document.exitPointerLock()
+  screen.innerHTML =
+    '<section class="panel"><h1>' +
+    heading +
+    '</h1><div class="stack">' +
+    content +
+    '</div></section>'
+}
+function home() {
+  if (world || !land) {
+    land?.dispose()
+    world = undefined
+    land = new Landscape('Meadow', true)
+    highlight()
+  }
+  mode = 'home'
+  hud.hidden = true
+  screen.className = 'home'
+  screen.innerHTML =
+    '<div id="menu"><img id="logo" alt="MyCraft" src="' +
+    title +
+    '"><div class="stack">' +
+    button('new', 'New World', true, true) +
+    button('worlds', 'My Worlds', false, true) +
+    '<div class="row">' +
+    button('controls', 'Controls', false, true) +
+    button('settings', 'Settings', false, true) +
+    '</div></div></div><span id="version">v0.1 · Creative World</span><button id="full" aria-label="Toggle fullscreen">' +
+    icon('full') +
+    '</button>'
+  click('new', () => newWorld())
+  click('worlds', worlds)
+  click('settings', settings)
+  click('controls', controls)
+  click('full', () => {
+    if (document.fullscreenElement) document.exitFullscreen()
+    else
+      document.documentElement.requestFullscreen?.().catch(() => toast('Full screen unavailable'))
+  })
+}
+function newWorld(seed = '') {
+  panel(
+    'new',
+    'New World',
+    '<form class="stack"><label>World name<input type="text" id="name" maxlength="40" required value="My World"></label><label>Seed<input type="text" id="seed" maxlength="64" placeholder="Random"></label><p>Use the same seed as a friend to explore the same landscape. Your builds stay in this browser until you export them.</p>' +
+      button('start', 'Create World', true) +
+      '</form>' +
+      button('back', 'Back'),
+  )
+  const name = $('#name') as HTMLInputElement,
+    field = $('#seed') as HTMLInputElement
+  field.value = seed
+  name.select()
+  $('form').onsubmit = (e) => {
+    e.preventDefault()
+    if (!name.value.trim()) {
+      name.focus()
+      return
+    }
+    start(create(name.value.trim(), field.value.trim() || crypto.randomUUID().slice(0, 8)))
+  }
+  click('back', home)
+}
+function download(s: Save) {
+  const file = new Blob([JSON.stringify(s)], { type: 'application/json' })
+  if (file.size > limit) {
+    toast('World exceeds the 16 MB sharing limit')
+    return
+  }
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(file)
+  a.download = s.name.replace(/[^\w -]/g, '_') + '.mycraft'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+}
+async function copySeed(s: Save) {
+  const url = new URL(location.href)
+  url.searchParams.set('seed', s.seed)
+  try {
+    await navigator.clipboard.writeText(url.href)
+    toast('Seed link copied · terrain only')
+  } catch {
+    prompt('Copy this seed link', url.href)
+  }
+}
+async function worlds() {
+  panel(
+    'worlds',
+    'My Worlds',
+    '<div id="library">Loading…</div><p>Saved in this browser. Export a backup before clearing site data.</p><input hidden type="file" id="file" accept=".mycraft,application/json">' +
+      button('import', 'Import World', true) +
+      button('back', 'Back'),
+  )
+  const file = $('#file') as HTMLInputElement,
+    library = $('#library')
+  click('back', home)
+  click('import', () => file.click())
+  file.onchange = async () => {
+    const f = file.files?.[0]
+    if (!f) return
+    try {
+      if (f.size > limit) throw Error()
+      const s = parseSave(await f.text())
+      await save(s)
+      if (mode === 'worlds') worlds()
+      toast('Imported as a separate copy')
+    } catch {
+      toast('Cannot import. Check the file, size (16 MB max) and storage.')
+      file.value = ''
+    }
+  }
+  try {
+    const all = await list()
+    library.textContent = all.length ? '' : 'No saved worlds yet.'
+    for (const s of all.sort((a, b) => b.updated - a.updated)) {
+      const el = document.createElement('div')
+      el.className = 'world'
+      el.innerHTML =
+        '<h2></h2><p></p><div class="row"><button class="primary">Play</button><button>Export</button><button>Seed link</button></div>'
+      el.querySelector('h2')!.textContent = s.name
+      el.querySelector('p')!.textContent =
+        new Date(s.updated).toLocaleDateString() + ' · Seed ' + s.seed
+      const [play, send, link] = el.querySelectorAll('button')
+      play.onclick = () => start(s)
+      send.onclick = () => download(s)
+      link.onclick = () => copySeed(s)
+      library.append(el)
+    }
+  } catch {
+    library.textContent = 'Storage unavailable. Check browser permissions.'
+  }
+}
+function controls() {
+  panel(
+    'controls',
+    'Controls',
+    '<div class="keys">' +
+      [
+        ['W A S D', 'Move'],
+        ['Mouse', 'Look around'],
+        ['Space', 'Jump / fly up / swim'],
+        ['Double Space', 'Toggle flight'],
+        ['Shift / Ctrl', 'Sneak or descend / sprint'],
+        ['Left / Right click', 'Break / place'],
+        ['Middle click', 'Pick block'],
+        ['1 – 9 / Wheel', 'Change slot'],
+        ['E / Esc', 'Inventory / pause'],
+      ]
+        .map(([a, b]) => '<span>' + a + '</span><span>' + b + '</span>')
+        .join('') +
+      '</div>' +
+      button('back', 'Back', true),
+  )
+  click('back', back)
+}
+function settings() {
+  panel(
+    'settings',
+    'Settings',
+    '<label>View distance · <span id="chunks"></span><input id="distance" type="range" min="3" max="9" value="' +
+      distance +
+      '"></label><label>Mouse sensitivity<input id="sensitivity" type="range" min="1" max="10" value="' +
+      sensitivity +
+      '"></label><label><input id="debug" type="checkbox" ' +
+      (stats ? 'checked' : '') +
+      '> Show FPS and coordinates</label>' +
+      button('back', 'Done', true),
+  )
+  const update = () => {
+    distance = +($('#distance') as HTMLInputElement).value
+    sensitivity = +($('#sensitivity') as HTMLInputElement).value
+    stats = ($('#debug') as HTMLInputElement).checked
+    $('#chunks').textContent = distance + ' chunks'
+    for (const [k, v] of Object.entries({ distance, sensitivity, stats }))
+      localStorage.setItem(k, String(v))
+  }
+  update()
+  screen.querySelectorAll('input').forEach((e) => (e.oninput = update))
+  click('back', back)
+}
+function back() {
+  if (world) pause()
+  else home()
+}
+function bar() {
+  if (!world) return
+  const s = world
+  $('#hotbar').innerHTML = s.bar
+    .map(
+      (id, i) =>
+        '<div class="slot ' +
+        (i === s.slot ? 'selected' : '') +
+        '"><b>' +
+        (i + 1) +
+        '</b><img alt="' +
+        blocks[id][0] +
+        '" src="' +
+        icons[id] +
+        '"></div>',
+    )
+    .join('')
+  $('#label').textContent =
+    blocks[s.bar[s.slot]][0] + (s.bar[s.slot] === WATER ? ' · Target water' : '')
+  $('#fly').textContent = s.player.flying ? 'Flying' : ''
+}
+function inventory() {
+  if (!world) return
+  const s = world
+  panel(
+    'inventory',
+    'Creative Inventory',
+    '<div id="grid"></div><div id="choice"></div>' + button('back', 'Back to Game', true),
+  )
+  const choice = $('#choice')
+  const prompt = () =>
+    (choice.textContent = 'Choose a block for slot ' + (s.slot + 1) + ' · 1–9 to switch')
+  prompt()
+  blocks.forEach(([name], id) => {
+    if (!id) return
+    const el = document.createElement('button')
+    el.title = name
+    el.innerHTML = '<img alt="' + name + '" src="' + icons[id] + '">'
+    el.onmouseenter = () => (choice.textContent = name + ' → slot ' + (s.slot + 1))
+    el.onmouseleave = prompt
+    el.onclick = () => {
+      s.bar[s.slot] = id
+      resume()
+    }
+    $('#grid').append(el)
+  })
+  click('back', resume)
+}
+function snapshot() {
+  const s = world!
+  s.edits = Array.from(land.edits.values())
+  return s
+}
+async function persist() {
+  if (!world) return
+  try {
+    await save(snapshot())
+  } catch {
+    toast('Save failed. Export your world before leaving.')
+  }
+}
+function pause() {
+  if (!world) return
+  panel(
+    'pause',
+    'Paused',
+    '<div><h2></h2><p></p></div>' +
+      button('resume', 'Resume', true) +
+      '<div class="row">' +
+      button('controls', 'Controls') +
+      button('settings', 'Settings') +
+      '</div><div class="row">' +
+      button('export', 'Export World') +
+      button('link', 'Seed link') +
+      '</div>' +
+      button('quit', 'Save & Quit'),
+  )
+  $('h2').textContent = world.name
+  $('p').textContent = 'Seed ' + world.seed
+  click('resume', resume)
+  click('settings', settings)
+  click('controls', controls)
+  click('export', () => download(snapshot()))
+  click('link', () => copySeed(world!))
+  click('quit', async () => {
+    try {
+      await save(snapshot())
+      home()
+    } catch {
+      toast('Save failed. Export your world first.')
+    }
+  })
+  persist()
+}
+function start(s: Save) {
+  land.dispose()
+  land = new Landscape(s.seed, false, s.edits)
+  world = s
+  moves.velocity = 0
+  moves.clear()
+  highlight()
+  resume()
+  persist()
+  toast('E  Inventory     ·     Esc  Pause     ·     Double Space  Fly')
+}
+function lock() {
+  try {
+    canvas.requestPointerLock()?.catch(() => toast('Click the game to enable mouse look'))
+  } catch {
+    toast('Click to capture the mouse')
+  }
+}
+function resume() {
+  mode = 'play'
+  screen.innerHTML = ''
+  hud.hidden = false
+  bar()
+  lock()
+}
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement && mode === 'play') pause()
+})
+addEventListener('blur', () => {
+  if (mode === 'play') pause()
+})
+addEventListener('pagehide', persist)
+setInterval(() => {
+  if (mode === 'play') persist()
+}, 4000)
+addEventListener('keydown', (e) => {
+  if (e.repeat || e.metaKey || e.altKey) return
+  if (e.code === 'Escape') {
+    if (mode === 'play') pause()
+    else if (mode === 'inventory' || mode === 'pause') resume()
+    else back()
+    return
+  }
+  if (!world || !['play', 'inventory'].includes(mode)) return
+  e.preventDefault()
+  if (e.code === 'KeyE') {
+    if (mode === 'play') inventory()
+    else resume()
+    return
+  }
+  if (/^[1-9]$/.test(e.key)) {
+    world.slot = Number(e.key) - 1
+    if (mode === 'inventory') inventory()
+    else bar()
+  }
+  if (mode !== 'play') return
+  moves.keys.add(e.code)
+  if (e.code === 'Space') {
+    moves.jump(world.player, performance.now())
+    bar()
+  }
+})
+addEventListener('keyup', (e) => moves.keys.delete(e.code))
+addEventListener('mousemove', (e) => {
+  if (!world || mode !== 'play' || !document.pointerLockElement) return
+  const p = world.player
+  p.yaw = (p.yaw - e.movementX * sensitivity * 0.0004) % (Math.PI * 2)
+  p.pitch = Math.max(
+    -Math.PI / 2,
+    Math.min(Math.PI / 2, p.pitch - e.movementY * sensitivity * 0.0004),
+  )
+})
+canvas.onwheel = (e) => {
+  if (!world || mode !== 'play') return
+  world.slot = (world.slot + Math.sign(e.deltaY) + 9) % 9
+  bar()
+}
+canvas.oncontextmenu = (e) => e.preventDefault()
+const direction = new Vector3()
+const target = () =>
+  pick(
+    land,
+    camera.position.toArray(),
+    camera.getWorldDirection(direction).toArray(),
+    world?.bar[world.slot] === WATER,
+  )
+canvas.onmousedown = (e) => {
+  if (!world || mode !== 'play') return
+  if (!document.pointerLockElement) {
+    lock()
+    return
+  }
+  const hit = target()
+  if (!hit) return
+  const {
+    point: [x, y, z],
+    previous: [u, v, w],
+    id,
+  } = hit
+  if (e.button === 0 && land.set(x, y, z, 0)) burst(x, y, z, id)
+  if (e.button === 1) {
+    world.bar[world.slot] = id
+    bar()
+  }
+  if (e.button === 2 && !intersects(world.player, u, v, w)) land.set(u, v, w, world.bar[world.slot])
+}
+home()
+const seed = new URL(location.href).searchParams.get('seed')
+if (seed) newWorld(seed.slice(0, 64))
+let previous = performance.now(),
+  sample = previous,
+  frames = 0,
+  fps = 0
+function frame(now: number) {
+  requestAnimationFrame(frame)
+  const dt = Math.min(0.08, (now - previous) / 1000)
+  previous = now
+  if (!world) {
+    camera.position.set(0, 34.2, 12)
+    camera.rotation.set(-0.13, 0, 0, 'YXZ')
+    land.stream(0, 12, 8)
+    draw(0.25, 8, dt, false, true)
+    return
+  }
+  if (mode !== 'play') return
+  const p = world.player
+  land.stream(p.x, p.z, distance)
+  if (land.chunks.size >= 9) {
+    moves.update(land, p, dt)
+    world.time = (world.time + dt / 900) % 1
+  }
+  camera.position.set(p.x, p.y + 1.62, p.z)
+  camera.rotation.set(p.pitch, p.yaw, 0, 'YXZ')
+  highlight(target()?.point)
+  draw(world.time, distance, dt, land.submerged())
+  frames++
+  if (now - sample > 600) {
+    fps = Math.round((frames * 1000) / (now - sample))
+    sample = now
+    frames = 0
+  }
+  $('#stats').textContent = stats
+    ? fps + ' FPS · XYZ ' + [p.x, p.y, p.z].map(Math.floor).join('  ')
+    : ''
+}
+requestAnimationFrame(frame)

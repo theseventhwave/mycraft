@@ -33,7 +33,10 @@ for (let id = 1; id <= B.rings; id++) {
         s += Math.floor(Math.sin((x >> 1) * 982 + (y >> 1) * 57) * 17)
       if (id === B.GRAVEL) s *= 2
       if (id === B.WATER) s = (rng() - 0.5) * 8 + (y % 6 === 2 && x % 10 <= 4 ? 14 : 0)
-      if (id === B.CRYSTAL) s += Math.min(x, y, 15 - x, 15 - y) <= 1 ? -55 : 25
+      if (id === B.CRYSTAL) {
+        if (Math.min(x, y, 15 - x, 15 - y) === 0) c = '8c4922'
+        else if (x + y < 10 || (x + y > 12 && x + y < 17)) c = 'ffdf71'
+      }
       if (id === B.GLASS && x * y && x !== 15 && y !== 15) {
         if ((x + y) % 13 !== 4) continue
         c = 'e2ffff'

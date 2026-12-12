@@ -56,3 +56,26 @@ test('save roundtrip creates a fresh copy and rejects malformed data', () => {
     assert.throws(() => parseSave(JSON.stringify({ ...s, ...bad })))
   assert.throws(() => parseSave('{'))
 })
+import { Movement, pick, intersects } from '../src/player.ts'
+test('picking, player bounds and collisions', () => {
+  const world = { get: (x: number, y: number, z: number) => (y === 0 || z === -2 ? 3 : 0) }
+  const p = { x: 0.5, y: 1, z: 0.5, yaw: 0, pitch: 0, flying: false }
+  assert.deepEqual(pick(world, [0.5, 2.6, 0.5], [0, 0, -1]), {
+    point: [0, 2, -2],
+    previous: [0, 2, -1],
+    id: 3,
+  })
+  assert.ok(intersects(p, 0, 2, 0))
+  assert.ok(!intersects(p, 0, 0, 0))
+  const m = new Movement()
+  m.keys.add('KeyW')
+  m.update(world, p, 1)
+  assert.equal(p.y, 1)
+  assert.ok(p.z >= -0.700001 && p.z < -0.6)
+  m.keys.add('Space')
+  m.update(world, p, 0.25)
+  assert.ok(p.y > 2)
+  m.jump(p, 100)
+  m.jump(p, 300)
+  assert.ok(p.flying)
+})
