@@ -53,7 +53,8 @@ const label = (s: string, max: number) =>
 export class InvalidImport extends Error {}
 
 // Text inputs remove newlines and URLs replace lone surrogate code units.
-// Fail explicitly if sharing would change a seed, including for older saves.
+// Apply this restriction only to the form and links. JSON files preserve
+// the exact legacy seed, which is needed to regenerate the original terrain.
 export function shareable(seed: string) {
   return !/[\r\n]/.test(seed) && new URLSearchParams({ seed }).get('seed') === seed
 }
@@ -65,7 +66,6 @@ export function parseSave(json: string): Save {
   check(json.length <= limit)
   const s: Save = JSON.parse(json)
   check(s && s.version === 1 && label(s.seed, 64) && label(s.name, 40) && between(s.time, 0, 1))
-  if (!shareable(s.seed)) throw new InvalidImport('The seed contains unsupported characters.')
   check(
     Array.isArray(s.bar) &&
       s.bar.length === 9 &&

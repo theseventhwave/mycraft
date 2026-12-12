@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Changes, Terrain, index, HEIGHT } from '../src/world.ts'
 import { solid } from '../src/blocks.ts'
-import { create, parseSave } from '../src/save.ts'
+import { create, parseSave, shareable } from '../src/save.ts'
 import { mesh } from '../src/mesh.ts'
 test('terrain repeats across generations and differs by seed', () => {
   const a = new Terrain('test')
@@ -185,11 +185,17 @@ test('import checks bounds, generated cells and edited headroom across chunk cor
     ]),
   )
 })
-test('seeds preserve spaces and URL punctuation and reject lossy text', () => {
+test('file backups preserve exact seeds, including those that cannot be linked', () => {
   const seed = ' Lake150 + & 🌲 '
   const save = create('Lake', seed)
   const copy = parseSave(JSON.stringify(save))
   assert.equal(copy.seed, seed)
-  for (const bad of ['ab\ncd', 'ab\rcd', 'x\ud800'])
-    assert.throws(() => parseSave(JSON.stringify({ ...save, seed: bad })), /seed/)
+  assert.equal(shareable(seed), true)
+  for (const legacy of ['ab\ncd', 'ab\rcd', 'x\ud800']) {
+    const original = create('Legacy', legacy)
+    assert.equal(shareable(legacy), false)
+    const restored = parseSave(JSON.stringify(original))
+    assert.equal(restored.seed, legacy)
+    assert.deepEqual(new Terrain(restored.seed).generate(0, 0), new Terrain(legacy).generate(0, 0))
+  }
 })

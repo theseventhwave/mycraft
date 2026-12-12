@@ -139,6 +139,38 @@ async function installLegacy(p, save) {
     save,
   )
 }
+async function testLegacyBackup(browser) {
+  const ctx = await browser.newContext()
+  const p = await visit(ctx)
+  const old = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
+  old.seed = 'Lake\n150'
+  old.player.y = 75
+  await installLegacy(p, old)
+  await p.click('#worlds')
+  await p.getByRole('button', { name: 'Seed link' }).click()
+  await p.getByText(/cannot be shared by link/).waitFor()
+  const [download] = await Promise.all([
+    p.waitForEvent('download'),
+    p.getByRole('button', { name: 'Export' }).click(),
+  ])
+  const file = join(dir, 'legacy.mycraft')
+  await download.saveAs(file)
+  const exported = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(exported.seed, old.seed)
+  await p.setInputFiles('#file', file)
+  await p.getByText(/Imported as a separate copy|Cannot import/).waitFor()
+  assert.match(await p.locator('#toast').innerText(), /Imported as a separate copy/)
+  const worlds = await data(p)
+  assert.equal(worlds.length, 2)
+  const copy = worlds.find((w) => w.id !== old.id)
+  assert.equal(copy.seed, old.seed)
+  assert.deepEqual(copy.player, old.player)
+  assert.deepEqual(copy.edits.sort(), old.edits.slice().sort())
+  await ctx.close()
+  console.log(
+    'Migrated multiline seed survives file export and import while link sharing stays blocked.',
+  )
+}
 async function testDelayedSave(browser) {
   const ctx = await browser.newContext()
   await ctx.addInitScript(() => localStorage.setItem('mycraft.stats', 'true'))
@@ -264,6 +296,7 @@ try {
   const browser = await chromium.launch(options)
   const file = join(dir, 'house.mycraft')
   try {
+    await testLegacyBackup(browser)
     await testDelayedSave(browser)
     await testConflict(browser)
     await testDrag(browser)

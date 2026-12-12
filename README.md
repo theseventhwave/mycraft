@@ -32,7 +32,7 @@ Select Water to target and remove water. Other blocks target the ground undernea
 
 The browser stores each world in IndexedDB on this device and origin. A different port, host or browser profile has its own saves. Use **Save & Quit** before leaving and export backups before clearing browser data.
 
-- **Seed link** copies the game URL and seed. It recreates the original terrain. Spaces at either end of a seed count. Localhost links only work on a device running the game at that address.
+- **Seed link** copies the game URL and seed. It recreates the original terrain. Spaces at either end of a seed count. For older worlds whose seeds cannot be shared by link, use **Export World** and **Import World** to keep the exact seed and terrain. Localhost links only work on a device running the game at that address.
 - **Export World** downloads a versioned `.mycraft` file including edits, selected blocks, time and player position. Imports create separate copies. Files with a player outside the playable area or inside a solid block are rejected. Files are limited to 16 MiB.
 - Gameplay runs entirely in the browser. There are no accounts or shared live sessions.
 

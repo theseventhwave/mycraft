@@ -157,7 +157,7 @@ function download(s: Save) {
 }
 async function copySeed(s: Pick<Save, 'seed'>) {
   if (!shareable(s.seed)) {
-    toast('This seed cannot be shared by link.')
+    toast('This seed cannot be shared by link. Export the world as a file instead.')
     return
   }
   const url = new URL(location.href)
