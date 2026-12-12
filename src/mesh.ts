@@ -1,5 +1,5 @@
 import { SIZE, HEIGHT, WIDTH, LAYER, index } from './world.ts'
-import { tile, opaque, plant, WATER, CRYSTAL, GLASS } from './blocks.ts'
+import { tile, opaque, plant, WATER, FLOW, isWater, CRYSTAL, GLASS } from './blocks.ts'
 type V = [number, number, number]
 const X: V = [1, 0, 0],
   Y: V = [0, 1, 0],
@@ -25,6 +25,19 @@ const corners = [
   [1, 1],
   [-1, 1],
 ]
+// Sample the four cells touching a corner. Both chunks see the same
+// heights at the seam. Keep lake surfaces level and slope draining streams.
+function waterTop(a: Uint8Array, i: number, dx: number, dz: number) {
+  let height = 0
+  for (const j of [i, i + dx, i + dz, i + dx + dz]) {
+    const id = a[j]
+    if (!isWater(id)) continue
+    if (isWater(a[j + LAYER])) return 1
+    const distance = id === WATER ? 0 : id - FLOW
+    height = Math.max(height, 0.88 - 0.1 * Math.max(0, distance - 1))
+  }
+  return height
+}
 export function mesh(a: Uint8Array) {
   const pos: number[] = [],
     uv: number[] = [],
@@ -35,7 +48,7 @@ export function mesh(a: Uint8Array) {
     for (let z = 0; z < SIZE; z++)
       for (let x = 0; x < SIZE; x++) {
         const i = index(x, y, z),
-          id = a[i]
+          id = isWater(a[i]) ? WATER : a[i]
         if (!id) continue
         const cross = plant(id),
           liquid = id === WATER
@@ -43,7 +56,13 @@ export function mesh(a: Uint8Array) {
           const [dn, du, dv] = steps[d],
             j = i + dn,
             b = a[j]
-          if (!cross && (opaque(b) || b === id || (y === 0 && d === 3) || (liquid && b === GLASS)))
+          if (
+            !cross &&
+            (opaque(b) ||
+              b === id ||
+              (y === 0 && d === 3) ||
+              (liquid && (b === GLASS || isWater(b))))
+          )
             continue
           const [n, u, v, light] = dirs[d],
             t = tile(id, n[1])
@@ -52,7 +71,9 @@ export function mesh(a: Uint8Array) {
             const vx = x + 0.5 + (n[0] + s * u[0] + r * v[0]) * 0.5,
               vy = y + 0.5 + (n[1] + r * v[1]) * 0.5,
               vz = z + 0.5 + (n[2] + s * u[2] + r * v[2]) * 0.5
-            pos.push(vx, vy - (liquid && vy > y && a[i + LAYER] !== WATER ? 0.12 : 0), vz)
+            const top =
+              liquid && vy > y ? y + waterTop(a, i, vx > x ? 1 : -1, vz > z ? WIDTH : -WIDTH) : vy
+            pos.push(vx, top, vz)
             uv.push(
               ((t % 8) + (s < 0 ? 0.008 : 0.992)) / 8,
               1 - (Math.floor(t / 8) + (r < 0 ? 0.992 : 0.008)) / 4,

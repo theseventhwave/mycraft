@@ -342,7 +342,7 @@ function inventory() {
   click('back', resume)
 }
 function snapshot() {
-  return { ...world!, edits: land.edits.snapshot() }
+  return { ...world!, edits: land.edits.snapshot(), water: land.water.snapshot() }
 }
 function conflict() {
   panel(
@@ -380,7 +380,7 @@ async function persist() {
   if (!world || mode === 'conflict') return false
   const active = writer
   try {
-    await active.save(world, land.edits)
+    await active.save(world, land.edits, land.water)
     return true
   } catch (error) {
     if (active === writer && world) {
@@ -423,8 +423,9 @@ function pause() {
 function start(s: Save, revision = 0) {
   writer = new Writer(revision)
   land.dispose()
-  land = new Landscape(s.seed, false, s.edits)
+  land = new Landscape(s.seed, false, s.edits, s.water)
   world = s
+  delete s.water
   s.edits = [] // Landscape now owns the live edits.
   moves.velocity = 0
   moves.clear()
@@ -549,6 +550,7 @@ function frame(now: number) {
   look.update(dt)
   const p = world.player
   land.stream(p.x, p.z, distance)
+  land.updateWater(dt)
   if (land.chunks.size >= 9) {
     moves.update(land, p, dt)
     world.time = (world.time + dt / 900) % 1

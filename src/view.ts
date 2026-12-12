@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { atlas } from './art.ts'
 import { Changes, chunk, HEIGHT, index, key, random, SIZE, type Edit } from './world.ts'
-import { blocks, WATER } from './blocks.ts'
+import { Water, type Cell } from './water.ts'
+import { blocks, WATER, isWater } from './blocks.ts'
 import { mesh } from './mesh.ts'
 import Worker from './generate.worker.ts?worker'
 
@@ -176,19 +177,25 @@ export class Landscape {
   queue: { x: number; z: number; d: number }[] = []
   pending = ''
   last = ''
-  revision = 0
-  processing = 0
+  private stale = false
+  private dirty = new Set<string>()
+  private elapsed = 0
+  readonly water: Water
   constructor(
     readonly seed: string,
     readonly panorama = false,
     edits: Edit[] = [],
+    pendingWater: Cell[] = [],
   ) {
+    this.water = new Water(pendingWater)
     for (const e of edits) this.edits.record(e, true)
     this.worker.onmessage = ({ data }: { data: Job }) => {
       const { x, z, cells, g } = data
       this.pending = ''
-      if (this.processing === this.revision) this.install(x, z, cells, g)
-      else this.last = ''
+      if (!this.stale) {
+        this.install(x, z, cells, g)
+        this.water.loaded(x, z)
+      } else this.last = ''
       this.next()
     }
   }
@@ -209,7 +216,7 @@ export class Landscape {
     if (this.pending || !this.queue.length) return
     const { x, z } = this.queue.shift()!
     this.pending = key(x, z)
-    this.processing = this.revision
+    this.stale = false
     const edits = this.edits.forChunk(x, z)
     this.worker.postMessage({ x, z, seed: this.seed, panorama: this.panorama, edits })
   }
@@ -237,26 +244,53 @@ export class Landscape {
   get(x: number, y: number, z: number) {
     if (y < 0) return 3
     if (y >= HEIGHT) return 0
-    return this.chunks.get(key(chunk(x), chunk(z)))?.cells[index(x & 15, y, z & 15)] ?? 3
+    const id = this.chunks.get(key(chunk(x), chunk(z)))?.cells[index(x & 15, y, z & 15)] ?? 3
+    return isWater(id) ? WATER : id
   }
   set(x: number, y: number, z: number, id: number) {
     if (y < 0 || y >= HEIGHT || !this.chunks.has(key(chunk(x), chunk(z)))) return false
-    this.edits.record([x, y, z, id])
-    this.revision++
+    this.write([x, y, z, id])
+    this.water.changed(x, y, z, this.get(x, y + 1, z) === WATER)
+    this.rebuild()
+    return true
+  }
+  updateWater(dt: number) {
+    if (this.water.active) {
+      this.elapsed += dt
+      if (this.elapsed >= 0.1) {
+        this.elapsed -= 0.1
+        for (const edit of this.water.step(this.chunks)) this.write(edit)
+      }
+    }
+    // Many cells can change in one wave. Bound geometry work per frame.
+    if (this.dirty.size) this.rebuild(2)
+  }
+  private write(edit: Edit) {
+    const [x, y, z, id] = edit
+    this.edits.record(edit)
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++)
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
-        const k = key(i, j),
-          c = this.chunks.get(k)
+        const k = key(i, j)
+        if (k === this.pending) this.stale = true
+        const c = this.chunks.get(k)
         if (!c) continue
         c.cells[index(x - i * SIZE, y, z - j * SIZE)] = id
-        this.remove(k, c)
-        this.install(i, j, c.cells, mesh(c.cells))
+        this.dirty.add(k)
       }
-    return true
+  }
+  private rebuild(limit = Infinity) {
+    for (const k of this.dirty) {
+      if (!limit--) break
+      const c = this.chunks.get(k)!
+      const { x, z } = c.object.position
+      this.remove(k, c)
+      this.install(x / SIZE, z / SIZE, c.cells, mesh(c.cells))
+    }
   }
   remove(k: string, c: Chunk) {
     scene.remove(c.object)
     c.object.geometry.dispose()
+    this.dirty.delete(k)
     this.chunks.delete(k)
   }
   dispose() {

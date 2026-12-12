@@ -1,4 +1,5 @@
-import { blocks, solid } from './blocks.ts'
+import { blocks, solid, isFlow } from './blocks.ts'
+import type { Cell } from './water.ts'
 import { blocked } from './player.ts'
 import { chunk, SIZE, HEIGHT, index, Terrain, type Edit } from './world.ts'
 export type Player = {
@@ -20,6 +21,7 @@ export type Save = {
   bar: number[]
   slot: number
   edits: Edit[]
+  water?: Cell[]
 }
 export function create(name: string, seed: string): Save {
   const t = new Terrain(seed)
@@ -83,17 +85,17 @@ export function parseSave(json: string): Save {
       between(p.yaw, -1e6, 1e6) &&
       typeof p.flying === 'boolean',
   )
+  const validCell = (e: number[]) =>
+    Array.isArray(e) &&
+    e.every(Number.isInteger) &&
+    coordinate(e[0]) &&
+    coordinate(e[2]) &&
+    between(e[1], 0, HEIGHT - 1)
+  if (s.water !== undefined)
+    check(Array.isArray(s.water) && s.water.every((c) => validCell(c) && c.length === 3))
   check(Array.isArray(s.edits))
   for (const e of s.edits) {
-    check(
-      Array.isArray(e) &&
-        e.length === 4 &&
-        e.every(Number.isInteger) &&
-        coordinate(e[0]) &&
-        coordinate(e[2]) &&
-        between(e[1], 0, HEIGHT - 1) &&
-        (e[3] === 0 || block(e[3])),
-    )
+    check(validCell(e) && e.length === 4 && (e[3] === 0 || block(e[3]) || isFlow(e[3])))
   }
   // The padded chunk covers the entire body even at a corner. Apply edits
   // first so a player can also be standing inside an excavated tunnel.
@@ -117,5 +119,6 @@ export function parseSave(json: string): Save {
     time: s.time,
     player: { x, y, z, yaw, pitch, flying },
     edits: s.edits,
+    water: s.water,
   }
 }

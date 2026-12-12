@@ -1,4 +1,5 @@
 import { chunk, key, type Changes, type Edit } from './world.ts'
+import type { Water } from './water.ts'
 import type { Save } from './save.ts'
 
 type Header = Omit<Save, 'edits'>
@@ -108,17 +109,23 @@ export class Writer {
     this.revision = revision
   }
 
-  save(world: Save, changes: Changes) {
-    const operation = this.tail.then(() => this.commit(world, changes))
+  save(world: Save, changes: Changes, water: Water) {
+    const operation = this.tail.then(() => this.commit(world, changes, water))
     this.tail = operation.catch(() => {})
     return operation
   }
-  private async commit(world: Save, changes: Changes) {
+  private async commit(world: Save, changes: Changes, water: Water) {
     const db = await database()
     // The revision read can wait behind another tab. Freeze the mutable
     // header fields in the same turn as the chunk snapshot.
     const { edits: _, player, bar, ...info } = world
-    const header: Header = { ...info, player: { ...player }, bar: [...bar], updated: Date.now() }
+    const header: Header = {
+      ...info,
+      water: water.snapshot(),
+      player: { ...player },
+      bar: [...bar],
+      updated: Date.now(),
+    }
     const pending = changes.pending()
     const tx = db.transaction(['worlds', 'chunks'], 'readwrite')
     const store = tx.objectStore('worlds')
