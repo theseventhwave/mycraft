@@ -115,12 +115,14 @@ export class Writer {
   }
   private async commit(world: Save, changes: Changes) {
     const db = await database()
-    const { edits: _, ...header } = world
-    header.updated = Date.now()
+    // The revision read can wait behind another tab. Freeze the mutable
+    // header fields in the same turn as the chunk snapshot.
+    const { edits: _, player, bar, ...info } = world
+    const header: Header = { ...info, player: { ...player }, bar: [...bar], updated: Date.now() }
     const pending = changes.pending()
     const tx = db.transaction(['worlds', 'chunks'], 'readwrite')
     const store = tx.objectStore('worlds')
-    const previous = store.get(world.id)
+    const previous = store.get(header.id)
     let stale = false
     previous.onsuccess = () => {
       if ((previous.result?.revision ?? 0) !== this.revision) {
@@ -128,7 +130,7 @@ export class Writer {
         return
       }
       store.put({ ...header, revision: this.revision + 1 })
-      writeChunks(tx, world.id, pending.chunks)
+      writeChunks(tx, header.id, pending.chunks)
     }
     await complete(tx)
     if (stale) throw new Conflict()

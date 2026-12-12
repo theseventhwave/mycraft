@@ -1,6 +1,7 @@
 // Run against the production preview. The profile is temporary and independent
 // of the developer's browser, including across the restart below.
 import { chromium } from 'playwright'
+import { parseSave } from '../src/save.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -122,13 +123,8 @@ async function testDrag(browser) {
   await ctx.close()
   console.log('Mouse lock denial: drag turned the camera and only the click removed a block.')
 }
-async function testConflict(browser) {
-  const ctx = await browser.newContext()
-  const a = await visit(ctx)
-  // Exercise the pre-upgrade layout, including a saved edit across a boundary.
-  const old = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
-  old.player = { ...old.player, x: 0.5, y: 24, z: 24.5, pitch: -1.55, yaw: 0, flying: false }
-  await a.evaluate(
+async function installLegacy(p, save) {
+  await p.evaluate(
     (world) =>
       new Promise((resolve, reject) => {
         const req = indexedDB.open('mycraft-v1', 1)
@@ -140,8 +136,94 @@ async function testConflict(browser) {
         }
         req.onerror = () => reject(req.error)
       }),
-    old,
+    save,
   )
+}
+async function testDelayedSave(browser) {
+  const ctx = await browser.newContext()
+  await ctx.addInitScript(() => localStorage.setItem('mycraft.stats', 'true'))
+  const p = await visit(ctx)
+  const initial = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
+  initial.player = { x: 0.5, y: 24, z: 24.5, pitch: -1.55, yaw: 0, flying: false }
+  initial.edits = []
+  await installLegacy(p, initial)
+  await p.click('#worlds')
+  await p.click('.world button.primary')
+  await p.waitForFunction(() => !!document.pointerLockElement)
+  await p.waitForFunction(() => parseInt(document.querySelector('#stats').textContent) > 0)
+  // Keep a competing writer open until the player has fallen. Queue a read
+  // directly behind the pause save so another autosave cannot mask the bug.
+  await p.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open('mycraft-v1')
+        req.onerror = () => reject(req.error)
+        req.onsuccess = () => {
+          const db = req.result
+          const store = db.transaction('worlds', 'readwrite').objectStore('worlds')
+          const keepBusy = () => {
+            store.count().onsuccess = () => {
+              if (!window.releaseWriter) keepBusy()
+            }
+          }
+          keepBusy()
+          window.queueRead = () =>
+            new Promise((done, fail) => {
+              const tx = db.transaction(['worlds', 'chunks'])
+              const headers = tx.objectStore('worlds').getAll()
+              const chunks = tx.objectStore('chunks').getAll()
+              tx.onabort = () => fail(tx.error)
+              tx.oncomplete = () => {
+                db.close()
+                done({ ...headers.result[0], edits: chunks.result.flat() })
+              }
+            })
+          resolve()
+        }
+      }),
+  )
+  await p.keyboard.press('Escape')
+  await p.waitForSelector('#resume')
+  await p.evaluate(() => {
+    window.firstSave = window.queueRead()
+  })
+  await p.click('#resume')
+  await p.waitForFunction(() => !!document.pointerLockElement)
+  await p.mouse.down({ button: 'middle' })
+  await p.mouse.up({ button: 'middle' })
+  await p.mouse.down()
+  await p.mouse.up()
+  await p.waitForFunction(() =>
+    /XYZ 0\s+23\s+24/.test(document.querySelector('#stats').textContent),
+  )
+  const first = await p.evaluate(() => {
+    window.releaseWriter = true
+    return window.firstSave
+  })
+  assert.ok(first.revision >= 2)
+  assert.equal(first.player.y, 24)
+  assert.deepEqual(first.bar, initial.bar)
+  assert.deepEqual(first.edits, [])
+  parseSave(JSON.stringify(first))
+  await p.keyboard.press('Escape')
+  await p.click('#quit')
+  await p.waitForSelector('#new')
+  const [last] = await data(p)
+  assert.ok(last.revision > first.revision)
+  assert.equal(Math.floor(last.player.y), 23)
+  assert.equal(last.bar[initial.slot], 1)
+  assert.deepEqual(last.edits, [[0, 23, 24, 0]])
+  parseSave(JSON.stringify(last))
+  await ctx.close()
+  console.log('Delayed save and following save both restore with matching player, bar and terrain.')
+}
+async function testConflict(browser) {
+  const ctx = await browser.newContext()
+  const a = await visit(ctx)
+  // Exercise the pre-upgrade layout, including a saved edit across a boundary.
+  const old = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
+  old.player = { ...old.player, x: 0.5, y: 24, z: 24.5, pitch: -1.55, yaw: 0, flying: false }
+  await installLegacy(a, old)
   await a.click('#worlds')
   await a.waitForSelector('.world')
   assert.deepEqual((await data(a))[0].edits.sort(), old.edits.slice().sort())
@@ -182,6 +264,7 @@ try {
   const browser = await chromium.launch(options)
   const file = join(dir, 'house.mycraft')
   try {
+    await testDelayedSave(browser)
     await testConflict(browser)
     await testDrag(browser)
     await testPreferences(browser)
