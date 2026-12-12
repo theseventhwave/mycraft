@@ -93,12 +93,15 @@ async function testPreferences(browser) {
   }
   console.log('Settings work with blocked reads, failed writes and invalid stored values.')
 }
-async function testDrag(browser) {
-  const ctx = await browser.newContext()
+async function denyCapture(ctx) {
   await ctx.addInitScript(() => {
     HTMLCanvasElement.prototype.requestPointerLock = () =>
       Promise.reject(new DOMException('Denied', 'NotAllowedError'))
   })
+}
+async function testDrag(browser) {
+  const ctx = await browser.newContext()
+  await denyCapture(ctx)
   const p = await visit(ctx)
   await p.click('#new')
   await p.fill('#seed', 'Lake150')
@@ -138,6 +141,40 @@ async function installLegacy(p, save) {
       }),
     save,
   )
+}
+async function testMouseButtons(browser, drag) {
+  const ctx = await browser.newContext()
+  if (drag) await denyCapture(ctx)
+  await ctx.addInitScript(() => localStorage.setItem('mycraft.stats', 'true'))
+  const p = await visit(ctx)
+  const world = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
+  world.player = { x: 0.5, y: 26, z: 24.5, pitch: -1.55, yaw: 0, flying: true }
+  world.edits = []
+  await installLegacy(p, world)
+  await p.click('#worlds')
+  await p.click('.world button.primary')
+  if (drag) await p.waitForSelector('#drag')
+  else await p.waitForFunction(() => !!document.pointerLockElement)
+  await p.waitForFunction(() => parseInt(document.querySelector('#stats').textContent) > 0)
+  if (drag) await p.mouse.move(500, 300)
+  await p.mouse.down()
+  // Locked left breaks the surface. Dragging must leave that surface intact.
+  if (drag) await p.mouse.move(530, 315, { steps: 3 })
+  await p.mouse.down({ button: 'right' })
+  await p.mouse.up({ button: 'right' })
+  await p.keyboard.press('1')
+  await p.mouse.down({ button: 'middle' })
+  await p.mouse.up()
+  await p.mouse.up({ button: 'middle' })
+  await p.keyboard.press('Escape')
+  await p.click('#quit')
+  await p.waitForSelector('#new')
+  const [saved] = await data(p)
+  const brick = world.bar[world.slot]
+  assert.deepEqual(saved.edits, [[0, drag ? 24 : 23, 24, brick]])
+  assert.equal(saved.bar[0], brick)
+  await ctx.close()
+  console.log('Overlapping mouse buttons passed in', drag ? 'drag mode' : 'pointer lock')
 }
 async function testLegacyBackup(browser) {
   const ctx = await browser.newContext()
@@ -238,10 +275,9 @@ async function testDelayedSave(browser) {
   assert.deepEqual(first.edits, [])
   parseSave(JSON.stringify(first))
   await p.keyboard.press('Escape')
-  await p.click('#quit')
-  await p.waitForSelector('#new')
+  await p.waitForSelector('#resume')
   const [last] = await data(p)
-  assert.ok(last.revision > first.revision)
+  assert.equal(last.revision, first.revision + 1)
   assert.equal(Math.floor(last.player.y), 23)
   assert.equal(last.bar[initial.slot], 1)
   assert.deepEqual(last.edits, [[0, 23, 24, 0]])
@@ -296,6 +332,8 @@ try {
   const browser = await chromium.launch(options)
   const file = join(dir, 'house.mycraft')
   try {
+    await testMouseButtons(browser, true)
+    await testMouseButtons(browser, false)
     await testLegacyBackup(browser)
     await testDelayedSave(browser)
     await testConflict(browser)

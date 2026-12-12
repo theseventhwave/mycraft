@@ -14,7 +14,7 @@ export function mouseLook(
   let locked = false
   let attempt = 0
   let timer = 0
-  let drag: { id: number; x: number; y: number; moved: boolean } | undefined
+  let drag: { x: number; y: number; suppressBreak: boolean } | undefined
 
   function reset() {
     attempt++
@@ -67,41 +67,52 @@ export function mouseLook(
       if (options.playing()) options.pause()
     }
   })
-  window.addEventListener('mousemove', (e) => {
-    if (options.playing() && document.pointerLockElement === canvas)
-      options.turn(e.movementX, e.movementY)
-  })
+  // Pointer capture keeps drags on the canvas. Mouse events report each
+  // button change, including additional presses while another is held.
   canvas.onpointerdown = (e) => {
+    if (fallback && options.playing() && !document.pointerLockElement)
+      canvas.setPointerCapture(e.pointerId)
+  }
+  canvas.onmousedown = (e) => {
     if (!options.playing()) return
     if (document.pointerLockElement === canvas) {
       options.interact(e.button)
       return
     }
     if (!fallback) return
-    if (e.button !== 0) {
+    if (e.button === 0) {
+      drag = { x: e.clientX, y: e.clientY, suppressBreak: false }
+    } else {
+      if (drag) drag.suppressBreak = true
       options.interact(e.button)
+    }
+  }
+  window.addEventListener('mousemove', (e) => {
+    if (!options.playing()) return
+    if (document.pointerLockElement === canvas) {
+      options.turn(e.movementX, e.movementY)
       return
     }
-    canvas.setPointerCapture(e.pointerId)
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false }
-  }
-  canvas.onpointermove = (e) => {
-    if (!drag || drag.id !== e.pointerId) return
+    if (!drag) return
+    if (!(e.buttons & 1)) {
+      drag = undefined
+      return
+    }
     const dx = e.clientX - drag.x,
       dy = e.clientY - drag.y
-    if (!drag.moved && Math.hypot(dx, dy) < 4) return
-    drag.moved = true
+    if (!drag.suppressBreak && Math.hypot(dx, dy) < 4) return
+    drag.suppressBreak = true
     drag.x = e.clientX
     drag.y = e.clientY
     options.turn(dx, dy)
-  }
-  canvas.onpointerup = (e) => {
-    if (!drag || drag.id !== e.pointerId) return
-    const click = !drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4
+  })
+  window.addEventListener('mouseup', (e) => {
+    if (!drag || e.button !== 0) return
+    const click = !drag.suppressBreak && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4
     drag = undefined
     if (click && options.playing()) options.interact(0)
-  }
-  canvas.onlostpointercapture = canvas.onpointercancel = () => {
+  })
+  canvas.onpointercancel = () => {
     drag = undefined
   }
   return { begin, reset }
