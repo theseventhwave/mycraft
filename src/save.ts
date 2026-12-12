@@ -1,5 +1,6 @@
 import { blocks, solid } from './blocks.ts'
-import { chunk, HEIGHT, index, Terrain, type Edit } from './world.ts'
+import { blocked } from './player.ts'
+import { chunk, SIZE, HEIGHT, index, Terrain, type Edit } from './world.ts'
 export type Player = {
   x: number
   y: number
@@ -49,6 +50,14 @@ const coordinate = (n: number) => between(n, -1000000, 1000000)
 const block = (n: number) => Number.isInteger(n) && n > 0 && n < blocks.length
 const label = (s: string, max: number) =>
   typeof s === 'string' && s.length <= max && s.trim().length > 0
+export class InvalidImport extends Error {}
+
+// Text inputs remove newlines and URLs replace lone surrogate code units.
+// Fail explicitly if sharing would change a seed, including for older saves.
+export function shareable(seed: string) {
+  return !/[\r\n]/.test(seed) && new URLSearchParams({ seed }).get('seed') === seed
+}
+
 export function parseSave(json: string): Save {
   function check(ok: boolean) {
     if (!ok) throw Error('Invalid or unsupported world file.')
@@ -56,6 +65,7 @@ export function parseSave(json: string): Save {
   check(json.length <= limit)
   const s: Save = JSON.parse(json)
   check(s && s.version === 1 && label(s.seed, 64) && label(s.name, 40) && between(s.time, 0, 1))
+  if (!shareable(s.seed)) throw new InvalidImport('The seed contains unsupported characters.')
   check(
     Array.isArray(s.bar) &&
       s.bar.length === 9 &&
@@ -85,6 +95,16 @@ export function parseSave(json: string): Save {
         (e[3] === 0 || block(e[3])),
     )
   }
+  // The padded chunk covers the entire body even at a corner. Apply edits
+  // first so a player can also be standing inside an excavated tunnel.
+  const cx = chunk(p.x),
+    cz = chunk(p.z)
+  const cells = new Terrain(s.seed).generate(cx, cz, s.edits)
+  const nearby = {
+    get: (x: number, y: number, z: number) => cells[index(x - cx * SIZE, y, z - cz * SIZE)] ?? 0,
+  }
+  if (blocked(nearby, p))
+    throw new InvalidImport('Player is inside a block or outside the playable world.')
   const { x, y, z, yaw, pitch, flying } = p
   return {
     version: 1,

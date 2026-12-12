@@ -15,8 +15,10 @@ export function intersects(p: Player, x: number, y: number, z: number) {
     z < p.z + radius
   )
 }
-function blocked(world: MapRead, p: Player) {
-  if (p.y < 0 || Math.abs(p.x) > 999990 || Math.abs(p.z) > 999990) return true
+export const maxFlightHeight = HEIGHT + 25
+export function blocked(world: MapRead, p: Player) {
+  if (p.y < 0 || p.y > maxFlightHeight || Math.abs(p.x) > 999990 || Math.abs(p.z) > 999990)
+    return true
   for (let x = Math.floor(p.x - radius); x < p.x + radius; x++)
     for (let y = Math.floor(p.y); y < p.y + body; y++)
       for (let z = Math.floor(p.z - radius); z < p.z + radius; z++)
@@ -95,7 +97,7 @@ export class Movement {
       move('x', dx * delta)
       move('z', dz * delta)
       move('y', this.velocity * delta)
-      p.y = Math.min(HEIGHT + 25, p.y)
+      p.y = Math.min(maxFlightHeight, p.y)
     }
   }
 }

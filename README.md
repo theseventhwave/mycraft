@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-Open the terminal's local URL under `/mycraft/`. Click inside the game to capture the mouse if the browser asks. Use Settings to change sensitivity, view distance (3–9 chunks), and the coordinates and FPS display.
+Open the terminal's local URL under `/mycraft/`. If the browser refuses mouse capture, hold the left button and drag to look around. A stationary click still breaks the targeted block. Use Settings to change sensitivity, view distance (3–9 chunks), and the coordinates and FPS display.
 
 | Input | Action |
 | --- | --- |
@@ -32,9 +32,13 @@ Select Water to target and remove water. Other blocks target the ground undernea
 
 The browser stores each world in IndexedDB on this device and origin. A different port, host or browser profile has its own saves. Use **Save & Quit** before leaving and export backups before clearing browser data.
 
-- **Seed link** copies the game URL and seed. It recreates the original terrain. Localhost links only work on a device running the game at that address.
-- **Export World** downloads a versioned `.mycraft` file including edits, selected blocks, time and player position. Imports create separate copies. Files are limited to 16 MiB.
+- **Seed link** copies the game URL and seed. It recreates the original terrain. Spaces at either end of a seed count. Localhost links only work on a device running the game at that address.
+- **Export World** downloads a versioned `.mycraft` file including edits, selected blocks, time and player position. Imports create separate copies. Files with a player outside the playable area or inside a solid block are rejected. Files are limited to 16 MiB.
 - Gameplay runs entirely in the browser. There are no accounts or shared live sessions.
+
+Autosave writes player state and changed chunks together every four seconds. If a different tab saved first, **Save My Copy** preserves this tab as a separate world. **Discard & Reload** drops this tab’s changes and opens the latest save. You can also export before choosing.
+
+Older local worlds migrate automatically. Save and close older MyCraft tabs before opening the upgraded version. The portable file format stays at version 1. Browser settings are now specific to MyCraft and start at defaults after the upgrade.
 
 ## Verify a release
 
@@ -44,7 +48,7 @@ npm run build
 npm run preview -- --host 127.0.0.1
 ```
 
-With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles.
+With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles. For the optional 250,000-edit autosave check, run `CHROME_CHANNEL=chrome node tests/autosave.mjs` against the same preview.
 
 ## Development and deployment
 

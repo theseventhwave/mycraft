@@ -6,7 +6,7 @@ import { icons } from './art.ts'
 import { blocks, WATER } from './blocks.ts'
 import { camera, renderer, draw, Landscape, highlight, burst } from './view.ts'
 import { Movement, pick, intersects } from './player.ts'
-import { create, parseSave, limit, type Save } from './save.ts'
+import { create, parseSave, InvalidImport, shareable, limit, type Save } from './save.ts'
 
 import { Writer, Conflict, UpgradeBlocked, load, list, insert } from './storage.ts'
 
@@ -134,7 +134,12 @@ function newWorld(seed = '') {
       name.focus()
       return
     }
-    start(create(name.value.trim(), field.value.trim() || crypto.randomUUID().slice(0, 8)))
+    const value = field.value.trim() ? field.value : crypto.randomUUID().slice(0, 8)
+    if (!shareable(value)) {
+      toast('The seed contains unsupported characters.')
+      return
+    }
+    start(create(name.value.trim(), value))
   }
   click('back', home)
 }
@@ -151,6 +156,10 @@ function download(s: Save) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 async function copySeed(s: Pick<Save, 'seed'>) {
+  if (!shareable(s.seed)) {
+    toast('This seed cannot be shared by link.')
+    return
+  }
   const url = new URL(location.href)
   url.searchParams.set('seed', s.seed)
   try {
@@ -181,8 +190,12 @@ async function worlds() {
       await insert(s)
       if (mode === 'worlds') worlds()
       toast('Imported as a separate copy')
-    } catch {
-      toast('Cannot import. Check the file, size (16 MB max) and storage.')
+    } catch (error) {
+      toast(
+        error instanceof InvalidImport
+          ? 'Cannot import. ' + error.message
+          : 'Cannot import. Check the file, size (16 MB max) and storage.',
+      )
       file.value = ''
     }
   }

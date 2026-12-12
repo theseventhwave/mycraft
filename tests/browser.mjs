@@ -217,6 +217,8 @@ try {
     })
   await upload({ ...source, version: 99 })
   await p.getByText(/Cannot import/).waitFor()
+  await upload({ ...source, player: { ...source.player, x: 999999 } })
+  await p.getByText(/inside a block or outside/).waitFor()
   assert.equal((await data(p)).length, 0)
   for (let i = 1; i <= 2; i++) {
     await upload(source)
@@ -246,6 +248,21 @@ try {
   const pristine = (await data(p)).find((s) => s.name === 'My World')
   assert.equal(pristine.seed, source.seed)
   assert.deepEqual(pristine.edits, [])
+  const spaced = ' Lake150 + & 🌲 '
+  await p.click('#worlds')
+  await upload({ ...source, seed: spaced, player: { ...source.player, y: 75 } })
+  await p.locator('.world').nth(3).waitFor()
+  await p.locator('.world button:last-child').first().click()
+  await p.getByText(/Seed link copied/).waitFor()
+  const spacedLink = await p.evaluate(() => navigator.clipboard.readText())
+  assert.equal(new URL(spacedLink).searchParams.get('seed'), spaced)
+  await p.goto(spacedLink)
+  await p.fill('#name', 'Round trip')
+  await p.click('#start')
+  await p.keyboard.press('Escape')
+  await p.click('#quit')
+  await p.waitForSelector('#new')
+  assert.equal((await data(p)).find((s) => s.name === 'Round trip').seed, spaced)
   assert.deepEqual(errors, [])
   console.log(
     'Browser checks passed: inventory, export, invalid file, duplicate import, restart, seed link.',

@@ -162,3 +162,34 @@ test('swimmers can exit Lake150 onto sand without flying', () => {
   for (let i = 0; i < 180 && p.z < 18; i++) m.update(world, p, 1 / 60)
   assert.ok(p.z >= 18 && p.y >= 22 && !p.flying)
 })
+
+test('import checks bounds, generated cells and edited headroom across chunk corners', () => {
+  const save = create('Lake', 'Lake150')
+  const read = (player: Partial<typeof save.player>, edits: number[][] = []) =>
+    parseSave(JSON.stringify({ ...save, player: { ...save.player, ...player }, edits }))
+  for (const p of [{ x: 999999 }, { z: -999999 }, { y: HEIGHT + 26 }, { y: 1 }])
+    assert.throws(() => read(p), /Player/)
+  assert.throws(() => read({}, [[0, 25, 24, 3]]), /Player/)
+  const edge = { x: -0.1, z: -0.1, y: 70.5 }
+  assert.throws(() => read(edge, [[0, 72, 0, 7]]), /Player/)
+  assert.doesNotThrow(() =>
+    read(edge, [
+      [0, 72, 0, 7],
+      [0, 72, 0, 0],
+    ]),
+  )
+  assert.doesNotThrow(() =>
+    read({ y: 1 }, [
+      [0, 1, 24, 0],
+      [0, 2, 24, 0],
+    ]),
+  )
+})
+test('seeds preserve spaces and URL punctuation and reject lossy text', () => {
+  const seed = ' Lake150 + & 🌲 '
+  const save = create('Lake', seed)
+  const copy = parseSave(JSON.stringify(save))
+  assert.equal(copy.seed, seed)
+  for (const bad of ['ab\ncd', 'ab\rcd', 'x\ud800'])
+    assert.throws(() => parseSave(JSON.stringify({ ...save, seed: bad })), /seed/)
+})
