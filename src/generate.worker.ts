@@ -9,7 +9,7 @@ self.onmessage = ({
   const { seed, panorama, x, z, edits } = data
   terrain ??= new Terrain(seed, panorama)
   const { cells, original } = terrain.generateChunk(x, z, edits)
-  const g = mesh(cells)
+  const g = mesh(cells, original)
   self.postMessage(
     { x, z, cells, original, g },
     {

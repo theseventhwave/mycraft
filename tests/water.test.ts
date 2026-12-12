@@ -54,7 +54,10 @@ class Rig {
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++)
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
         const c = this.chunks.get(key(i, j))
-        if (c) c.cells[index(x - i * SIZE, y, z - j * SIZE)] = id
+        if (c) {
+          c.original ??= c.cells.slice()
+          c.cells[index(x - i * SIZE, y, z - j * SIZE)] = id
+        }
       }
   }
   set(x: number, y: number, z: number, id: number) {
@@ -258,6 +261,9 @@ test('digging out a sand bank opens a trench from the lake, replacing it drains 
   r.settle()
   assert.equal(r.get(6, 21, 11), FLOW + REACH)
   assert.equal(r.get(7, 21, 11), AIR)
+  const bank = r.chunks.get('0,0')!
+  assert.equal(underwater(bank.cells, 6.5, 21.6, 11.5, bank.original), false)
+  assert.equal(underwater(bank.cells, 6.5, 21.2, 11.5, bank.original), true)
   r.set(0, 21, 11, STONE)
   r.settle()
   assert.equal(r.get(-1, 21, 11), WATER)
@@ -542,4 +548,163 @@ test('fog interpolates a non-planar top using the exact diagonal from the mesh',
   assert.equal(underwater(a, 4.7, 10.59, 4.8), false)
   a[index(4, 11, 4)] = WATER
   assert.equal(underwater(a, 4.3, 10.99, 4.6), true)
+})
+
+test('a paused bend relays a restored supply even when its own level stays the same', () => {
+  const live = new Rig()
+  for (let x = -2; x <= 7; x++)
+    for (let z = 14; z <= 17; z++) {
+      live.write([x, 49, z, STONE])
+      if (!((z === 16 && x >= -1 && x < 7) || (x === -1 && z === 15))) live.write([x, 50, z, STONE])
+    }
+  live.set(-1, 51, 15, WATER)
+  live.tick()
+  live.tick()
+  assert.equal(live.get(-1, 50, 16), FLOW + 1)
+  live.set(-1, 50, 15, AIR)
+  const restored = live.reload()
+  const delayed = live.reload()
+  delayed.water.unloaded('-1,1')
+  delayed.chunks.delete('-1,1')
+  delayed.tick()
+  delayed.load(-1, 1)
+  for (const r of [live, restored, delayed, delayed.reload()]) {
+    r.settle()
+    for (let x = 0; x <= 5; x++) assert.equal(r.get(x, 50, 16), FLOW + 2 + x)
+    assert.equal(r.get(6, 50, 16), AIR)
+    assert.deepEqual(r.edits.snapshot().sort(), live.edits.snapshot().sort())
+    assert.deepEqual(r.water.snapshot(), [])
+  }
+})
+
+test('excavated lake beds support repairs after saving and reloading', () => {
+  const r = new Rig()
+  for (let x = -6; x <= -4; x++)
+    for (let z = 9; z <= 11; z++) {
+      r.set(x, 18, z, AIR)
+      r.settle()
+    }
+  const copy = r.reload()
+  copy.set(-5, 21, 10, AIR)
+  copy.settle()
+  assert.equal(copy.get(-5, 21, 10), FLOW + 1)
+  assert.equal(copy.get(-5, 18, 10), FILLED)
+  assert.deepEqual(copy.water.snapshot(), [])
+})
+
+test('a repaired one-block-deep lake keeps its surface and fog level over sand', () => {
+  const r = new Rig()
+  const before = mesh(r.chunks.get('-1,1')!.cells).pos
+  for (let x = -12; x <= -9; x++)
+    for (let z = 16; z <= 19; z++) {
+      r.set(x, 21, z, AIR)
+      r.settle()
+    }
+  for (const world of [r, r.reload()]) {
+    const { cells, original } = world.chunks.get('-1,1')!
+    assert.equal(underwater(cells, -10, 21.8, 18, original), true)
+    assert.equal(underwater(cells, -10, 21.89, 18, original), false)
+    assert.deepEqual(mesh(cells, original).pos, before)
+  }
+})
+
+test('a large patch refills after removing both the underwater layer and the surface', () => {
+  const lake = new Rig()
+  const surface = mesh(lake.chunks.get('-1,0')!.cells).pos
+  for (let x = -7; x <= -3; x++)
+    for (let z = 6; z <= 10; z++)
+      if (Math.abs(x + 5) + Math.abs(z - 8) <= 2) lake.set(x, 20, z, AIR)
+  lake.settle()
+  const copy = lake.reload()
+  for (let x = -7; x <= -4; x++) for (let z = 6; z <= 9; z++) copy.set(x, 21, z, AIR)
+  copy.settle()
+  const { cells, original } = copy.chunks.get('-1,0')!
+  assert.deepEqual(mesh(cells, original).pos, surface)
+  assert.deepEqual(copy.water.snapshot(), [])
+})
+
+test('a player-built basin fills over its bed but drains through an open floor', () => {
+  const r = new Rig()
+  for (let x = -2; x <= 2; x++)
+    for (let z = 12; z <= 16; z++) {
+      r.write([x, 48, z, STONE])
+      r.write([x, 49, z, STONE])
+      r.write([x, 50, z, Math.abs(x) === 2 || Math.abs(z - 14) === 2 ? STONE : WATER])
+    }
+  for (let x = -1; x <= 1; x++) for (let z = 13; z <= 15; z++) r.set(x, 49, z, AIR)
+  r.settle()
+  assert.equal(r.get(0, 49, 14), FILLED)
+  r.set(0, 48, 14, AIR)
+  r.tick()
+  assert.equal(r.get(0, 49, 14), FLOW)
+  r.set(0, 48, 14, STONE)
+  r.settle()
+  assert.equal(r.get(0, 49, 14), FILLED)
+})
+
+test('offscreen supply reuses terrain and drops stale padding on a border edit', () => {
+  // A U-shaped stream with both ends in chunk (0,0) and a bend in (-1,0).
+  const r = new Rig()
+  for (let x = -2; x <= 1; x++)
+    for (let z = 9; z <= 13; z++) {
+      r.write([x, 49, z, STONE])
+      if (x === -2 || x === 1 || z === 9 || z === 13 || (x === 0 && z === 11))
+        r.write([x, 50, z, STONE])
+    }
+  r.set(0, 50, 10, WATER)
+  r.settle()
+  assert.equal(r.get(0, 50, 12), FLOW + 4)
+  r.water.unloaded('-1,0')
+  r.chunks.delete('-1,0')
+  let reads = 0
+  const generate = r.terrain.generate.bind(r.terrain)
+  r.terrain.generate = (...args) => {
+    reads++
+    return generate(...args)
+  }
+  for (let i = 0; i < 20; i++) {
+    r.water.changed(1, 50, 12)
+    r.settle()
+    assert.equal(r.get(0, 50, 12), FLOW + 4)
+  }
+  assert.equal(reads, 1)
+  r.set(0, 50, 10, AIR)
+  r.water.changed(1, 50, 12)
+  r.tick()
+  assert.equal(r.get(0, 50, 12), AIR)
+  assert.equal(reads, 2)
+  // Drainage at the second end changes the same chunk's padding again.
+  r.settle()
+  assert.equal(reads, 3)
+  r.load(-1, 0)
+  r.settle()
+  assert.deepEqual(r.water.snapshot(), [])
+})
+
+test('a long stepped stream can keep flowing from evicted chunks without regenerating them', () => {
+  const r = new Rig()
+  for (let cx = 0; cx <= 12; cx++) r.load(cx, 0)
+  for (let x = -1; x <= 200; x++) {
+    const floor = 78 - Math.floor(Math.max(x, 0) / 5)
+    r.write([x, floor, 8, STONE])
+    for (const z of [7, 9])
+      for (let y = floor + 1; y <= Math.min(79, floor + 2); y++) r.write([x, y, z, STONE])
+  }
+  r.write([-1, 79, 8, STONE])
+  r.write([200, 39, 8, STONE])
+  r.write([200, 40, 8, STONE])
+  r.set(0, 79, 8, WATER)
+  for (let i = 0; !isWater(r.get(175, 44, 8)); i++) {
+    assert.ok(i < 300)
+    r.tick()
+  }
+  for (let cx = 0; cx < 9; cx++) {
+    const k = key(cx, 0)
+    r.water.unloaded(k, r.chunks.get(k)!.cells)
+    r.chunks.delete(k)
+  }
+  r.terrain.generate = () => assert.fail('An unchanged upstream chunk was regenerated')
+  r.settle()
+  assert.equal(r.get(199, 40, 8), FLOW + 4)
+  assert.deepEqual(r.water.snapshot(), [])
 })

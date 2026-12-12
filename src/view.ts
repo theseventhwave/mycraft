@@ -237,7 +237,7 @@ export class Landscape {
     this.queue = []
     for (const [k, c] of this.chunks) {
       if (Math.hypot(c.object.position.x / SIZE - cx, c.object.position.z / SIZE - cz) > r + 1.5) {
-        this.water.unloaded(k)
+        this.water.unloaded(k, c.cells)
         this.remove(k, c)
       }
     }
@@ -288,6 +288,7 @@ export class Landscape {
         if (k === this.pending) this.stale = true
         const c = this.chunks.get(k)
         if (!c) continue
+        c.original ??= c.cells.slice()
         c.cells[index(x - i * SIZE, y, z - j * SIZE)] = id
         this.dirty.add(k, player)
       }
@@ -296,7 +297,7 @@ export class Landscape {
     const c = this.chunks.get(k)!
     const { x, z } = c.object.position
     this.remove(k, c)
-    this.install(x / SIZE, z / SIZE, c.cells, mesh(c.cells), c.original)
+    this.install(x / SIZE, z / SIZE, c.cells, mesh(c.cells, c.original), c.original)
   }
   remove(k: string, c: Chunk) {
     scene.remove(c.object)
@@ -311,6 +312,6 @@ export class Landscape {
   submerged() {
     const { x, y, z } = camera.position
     const region = this.chunks.get(key(chunk(x), chunk(z)))
-    return !!region && underwater(region.cells, x, y, z)
+    return !!region && underwater(region.cells, x, y, z, region.original)
   }
 }

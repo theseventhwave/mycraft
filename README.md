@@ -74,7 +74,8 @@ Block IDs in `src/blocks.ts` are saved in world files. Append new definitions to
 
 - The simulation checks up to 192 queued cells every 100 ms while there is work. IDs 239–247 describe submerged, falling and spreading water. Only Water (ID 5) supplies a stream.
 - Before wetting a cell, the simulation follows existing wet blocks back to a source. Each horizontal step uses one of seven steps. Moving up to the feeder of a waterfall resets that allowance. A loop with no source runs out of steps. A batch shares the results of these checks and discards them before the next batch.
-- A path can cross the view boundary. The simulation reads the necessary terrain and saved edits without starting updates in those distant chunks. A loaded chunk can therefore check a supply line while its upstream neighbour is paused.
-- Water spreads sideways over solid ground or a standing column that reaches a bed. The renderer and underwater fog use the same surface corners and triangle diagonal.
+- A path can cross the view boundary. The simulation keeps up to 64 offscreen chunks for supply checks. Edits invalidate cached chunks including their one-block borders. Distant updates stay paused until the chunk loads again.
+- When a stream regains its supply, even a block whose water level stayed the same passes the check downstream. Checks travel down or toward the next weaker flow level so they stop when a stream settles.
+- Water spreads sideways over solid ground or a standing column that reaches a bed. A lake can fill a deeper bed from the bottom up. The renderer and underwater fog use the same surface corners and triangle diagonal, including the original lake boundary for shallow repairs.
 
 Use feature branches and request owner review before merging into `master`. The Pages workflow is manual and restricted to `master`. It requires Pages enabled with GitHub Actions as the source. Confirm hosting and visibility with the owner before publishing.
