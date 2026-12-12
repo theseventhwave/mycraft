@@ -28,16 +28,19 @@ const data = async (p) =>
         const open = indexedDB.open('mycraft-v1')
         open.onerror = () => reject(open.error)
         open.onsuccess = () => {
-          const tx = open.result.transaction(['worlds', 'chunks'])
+          const tx = open.result.transaction(['worlds', 'chunks', 'water'])
           const headers = tx.objectStore('worlds').getAll()
           const records = tx.objectStore('chunks').getAll()
           const keys = tx.objectStore('chunks').getAllKeys()
+          const water = tx.objectStore('water').getAll()
+          const waterKeys = tx.objectStore('water').getAllKeys()
           tx.onabort = () => reject(tx.error)
           tx.oncomplete = () => {
             open.result.close()
             resolve(
               headers.result.map((h) => ({
                 ...h,
+                water: water.result.filter((_, i) => waterKeys.result[i][0] === h.id).flat(),
                 edits: records.result.filter((_, i) => keys.result[i][0] === h.id).flat(),
               })),
             )
@@ -267,6 +270,67 @@ async function testMouseButtons(browser, drag) {
   await ctx.close()
   console.log('Overlapping mouse buttons passed in', drag ? 'drag mode' : 'pointer lock')
 }
+async function testWaterMigration(browser) {
+  const ctx = await browser.newContext()
+  const p = await visit(ctx)
+  const old = JSON.parse(await readFile('docs/playtest/waterworks.mycraft', 'utf8'))
+  old.edits = [
+    [-1, 50, 12, 7],
+    [0, 50, 12, 7],
+  ]
+  old.water = [
+    [-1, 51, 12],
+    [0, 51, 12],
+    [504, 21, -42],
+  ]
+  await p.evaluate(
+    (world) =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open('mycraft-v1', 2)
+        req.onerror = () => reject(req.error)
+        req.onupgradeneeded = () => {
+          const db = req.result
+          const { edits, ...header } = world
+          const worlds = db.createObjectStore('worlds', { keyPath: 'id' })
+          worlds.add({ ...header, revision: 12 })
+          const chunks = db.createObjectStore('chunks')
+          chunks.put([edits[0]], [world.id, '-1,0'])
+          chunks.put([edits[1]], [world.id, '0,0'])
+        }
+        req.onsuccess = () => {
+          req.result.close()
+          resolve()
+        }
+      }),
+    old,
+  )
+  await p.click('#worlds')
+  await p.waitForSelector('.world')
+  const [saved] = await data(p)
+  assert.equal(saved.revision, 12)
+  assert.deepEqual(saved.edits.sort(), old.edits.sort())
+  assert.deepEqual(saved.water.sort(), old.water.sort())
+  const [download] = await Promise.all([
+    p.waitForEvent('download'),
+    p.getByRole('button', { name: 'Export' }).click(),
+  ])
+  const copy = parseSave(await readFile(await download.path(), 'utf8'))
+  assert.deepEqual(copy.water.sort(), old.water)
+  await p.click('.world button.primary')
+  await p.waitForSelector('#hotbar')
+  await p.waitForSelector('#toast:empty', { state: 'attached' })
+  await p.keyboard.press('Escape')
+  await p.click('#quit')
+  await p.waitForSelector('#new')
+  const [after] = await data(p)
+  assert.ok(after.revision > 12)
+  assert.deepEqual(after.water, [[504, 21, -42]])
+  assert.deepEqual(after.edits.sort(), old.edits)
+  await ctx.close()
+  console.log(
+    'Version 2 migration kept the revision, edits and paused water through export and play.',
+  )
+}
 async function testLegacyBackup(browser) {
   const ctx = await browser.newContext()
   const p = await visit(ctx)
@@ -329,13 +393,18 @@ async function testDelayedSave(browser) {
           keepBusy()
           window.queueRead = () =>
             new Promise((done, fail) => {
-              const tx = db.transaction(['worlds', 'chunks'])
+              const tx = db.transaction(['worlds', 'chunks', 'water'])
               const headers = tx.objectStore('worlds').getAll()
               const chunks = tx.objectStore('chunks').getAll()
+              const water = tx.objectStore('water').getAll()
               tx.onabort = () => fail(tx.error)
               tx.oncomplete = () => {
                 db.close()
-                done({ ...headers.result[0], edits: chunks.result.flat() })
+                done({
+                  ...headers.result[0],
+                  edits: chunks.result.flat(),
+                  water: water.result.flat(),
+                })
               }
             })
           resolve()
@@ -364,6 +433,7 @@ async function testDelayedSave(browser) {
   assert.equal(first.player.y, 24)
   assert.deepEqual(first.bar, initial.bar)
   assert.deepEqual(first.edits, [])
+  assert.deepEqual(first.water, [])
   parseSave(JSON.stringify(first))
   await p.keyboard.press('Escape')
   await p.waitForSelector('#resume')
@@ -423,6 +493,7 @@ try {
   const browser = await chromium.launch(options)
   const file = join(dir, 'house.mycraft')
   try {
+    await testWaterMigration(browser)
     await testWater(browser)
     await testMouseButtons(browser, true)
     await testMouseButtons(browser, false)

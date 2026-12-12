@@ -8,10 +8,19 @@ self.onmessage = ({
 }) => {
   const { seed, panorama, x, z, edits } = data
   terrain ??= new Terrain(seed, panorama)
-  const cells = terrain.generate(x, z, edits)
+  const { cells, original } = terrain.generateChunk(x, z, edits)
   const g = mesh(cells)
   self.postMessage(
-    { x, z, cells, g },
-    { transfer: [cells.buffer, g.pos.buffer, g.uv.buffer, g.indices.buffer, g.color.buffer] },
+    { x, z, cells, original, g },
+    {
+      transfer: [
+        cells.buffer,
+        ...(original ? [original.buffer] : []),
+        g.pos.buffer,
+        g.uv.buffer,
+        g.indices.buffer,
+        g.color.buffer,
+      ],
+    },
   )
 }

@@ -98,3 +98,31 @@ export function mesh(a: Uint8Array) {
     count: indices.length,
   }
 }
+
+// A click prioritizes the affected meshes without draining a waterfall's
+// backlog in the input handler. Both queues share the same frame budget.
+export class MeshQueue {
+  private player = new Set<string>()
+  private water = new Set<string>()
+
+  add(k: string, immediate: boolean) {
+    if (immediate) {
+      this.water.delete(k)
+      this.player.add(k)
+    } else if (!this.player.has(k)) this.water.add(k)
+  }
+  delete(k: string) {
+    this.player.delete(k)
+    this.water.delete(k)
+  }
+  rebuild(build: (k: string) => void) {
+    let remaining = 2
+    for (const queue of [this.player, this.water]) {
+      for (const k of queue) {
+        queue.delete(k)
+        build(k)
+        if (--remaining === 0) return
+      }
+    }
+  }
+}

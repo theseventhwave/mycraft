@@ -3,7 +3,7 @@ import { atlas } from './art.ts'
 import { Changes, chunk, HEIGHT, index, key, random, SIZE, type Edit } from './world.ts'
 import { Water, type Cell } from './water.ts'
 import { blocks, WATER, isWater } from './blocks.ts'
-import { mesh } from './mesh.ts'
+import { mesh, MeshQueue } from './mesh.ts'
 import Worker from './generate.worker.ts?worker'
 
 export const renderer = new T.WebGLRenderer({ antialias: false })
@@ -168,8 +168,14 @@ export function draw(time: number, distance: number, dt: number, underwater = fa
   renderer.render(scene, camera)
 }
 
-type Chunk = { cells: Uint8Array; object: T.Mesh }
-type Job = { x: number; z: number; cells: Uint8Array; g: ReturnType<typeof mesh> }
+type Chunk = { cells: Uint8Array; original?: Uint8Array; object: T.Mesh }
+type Job = {
+  x: number
+  z: number
+  cells: Uint8Array
+  original?: Uint8Array
+  g: ReturnType<typeof mesh>
+}
 export class Landscape {
   chunks = new Map<string, Chunk>()
   edits = new Changes()
@@ -178,7 +184,7 @@ export class Landscape {
   pending = ''
   last = ''
   private stale = false
-  private dirty = new Set<string>()
+  private dirty = new MeshQueue()
   private elapsed = 0
   readonly water: Water
   constructor(
@@ -190,16 +196,16 @@ export class Landscape {
     this.water = new Water(pendingWater)
     for (const e of edits) this.edits.record(e, true)
     this.worker.onmessage = ({ data }: { data: Job }) => {
-      const { x, z, cells, g } = data
+      const { x, z, cells, original, g } = data
       this.pending = ''
       if (!this.stale) {
-        this.install(x, z, cells, g)
+        this.install(x, z, cells, g, original)
         this.water.loaded(x, z)
       } else this.last = ''
       this.next()
     }
   }
-  private install(x: number, z: number, cells: Uint8Array, g: Job['g']) {
+  private install(x: number, z: number, cells: Uint8Array, g: Job['g'], original?: Uint8Array) {
     const geometry = new T.BufferGeometry()
     geometry.setAttribute('position', new T.BufferAttribute(g.pos, 3))
     geometry.setAttribute('uv', new T.BufferAttribute(g.uv, 2))
@@ -210,7 +216,7 @@ export class Landscape {
     const object = new T.Mesh(geometry, [material, glass])
     object.position.set(x * SIZE, 0, z * SIZE)
     scene.add(object)
-    this.chunks.set(key(x, z), { cells, object })
+    this.chunks.set(key(x, z), { cells, object, original })
   }
   private next() {
     if (this.pending || !this.queue.length) return
@@ -228,8 +234,10 @@ export class Landscape {
     this.last = signature
     this.queue = []
     for (const [k, c] of this.chunks) {
-      if (Math.hypot(c.object.position.x / SIZE - cx, c.object.position.z / SIZE - cz) > r + 1.5)
+      if (Math.hypot(c.object.position.x / SIZE - cx, c.object.position.z / SIZE - cz) > r + 1.5) {
+        this.water.unloaded(k)
         this.remove(k, c)
+      }
     }
     for (let x = cx - r - 1; x <= cx + r + 1; x++)
       for (let z = cz - r - 1; z <= cz + r + 1; z++) {
@@ -249,9 +257,8 @@ export class Landscape {
   }
   set(x: number, y: number, z: number, id: number) {
     if (y < 0 || y >= HEIGHT || !this.chunks.has(key(chunk(x), chunk(z)))) return false
-    this.write([x, y, z, id])
+    this.write([x, y, z, id], true)
     this.water.changed(x, y, z, this.get(x, y + 1, z) === WATER)
-    this.rebuild()
     return true
   }
   updateWater(dt: number) {
@@ -263,11 +270,13 @@ export class Landscape {
       }
     }
     // Many cells can change in one wave. Bound geometry work per frame.
-    if (this.dirty.size) this.rebuild(2)
+    this.dirty.rebuild(this.rebuild)
   }
-  private write(edit: Edit) {
+  private write(edit: Edit, player = false) {
     const [x, y, z, id] = edit
-    this.edits.record(edit)
+    const owner = this.chunks.get(key(chunk(x), chunk(z)))!
+    owner.original ??= owner.cells.slice()
+    this.edits.write(edit, owner.original[index(x & 15, y, z & 15)])
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++)
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
         const k = key(i, j)
@@ -275,17 +284,14 @@ export class Landscape {
         const c = this.chunks.get(k)
         if (!c) continue
         c.cells[index(x - i * SIZE, y, z - j * SIZE)] = id
-        this.dirty.add(k)
+        this.dirty.add(k, player)
       }
   }
-  private rebuild(limit = Infinity) {
-    for (const k of this.dirty) {
-      if (!limit--) break
-      const c = this.chunks.get(k)!
-      const { x, z } = c.object.position
-      this.remove(k, c)
-      this.install(x / SIZE, z / SIZE, c.cells, mesh(c.cells))
-    }
+  private rebuild = (k: string) => {
+    const c = this.chunks.get(k)!
+    const { x, z } = c.object.position
+    this.remove(k, c)
+    this.install(x / SIZE, z / SIZE, c.cells, mesh(c.cells), c.original)
   }
   remove(k: string, c: Chunk) {
     scene.remove(c.object)

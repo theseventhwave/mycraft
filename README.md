@@ -50,7 +50,7 @@ The browser stores each world in IndexedDB on this device and origin. A differen
 - **Export World** downloads a versioned `.mycraft` file including edits, selected blocks, time and player position. Imports create separate copies. Files with a player outside the playable area or inside a solid block are rejected. Files are limited to 16 MiB.
 - Gameplay runs entirely in the browser. There are no accounts or shared live sessions.
 
-Autosave writes player state and changed chunks together every four seconds. If a different tab saved first, **Save My Copy** preserves this tab as a separate world. **Discard & Reload** drops this tab’s changes and opens the latest save. You can also export before choosing.
+Autosave writes player state, changed blocks and pending water updates together every four seconds. Water updates are stored by chunk, so unchanged areas can stay on disk. If a different tab saved first, **Save My Copy** preserves this tab as a separate world. **Discard & Reload** drops this tab’s changes and opens the latest save. You can also export before choosing.
 
 Older local worlds migrate automatically. Save and close older MyCraft tabs before opening the upgraded version. The portable file format stays at version 1. Browser settings are now specific to MyCraft and start at defaults after the upgrade.
 
@@ -62,10 +62,10 @@ npm run build
 npm run preview -- --host 127.0.0.1
 ```
 
-With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles. For the iPad trackpad check in WebKit, run `npx playwright install webkit` and `node tests/trackpad.mjs` against the same preview. For the optional 250,000-edit autosave check, run `CHROME_CHANNEL=chrome node tests/autosave.mjs` against the same preview.
+With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles. For the iPad trackpad check in WebKit, run `npx playwright install webkit` and `node tests/trackpad.mjs` against the same preview. For the optional autosave check with 250,000 edits and 250,000 paused water updates, run `CHROME_CHANNEL=chrome node tests/autosave.mjs` against the same preview.
 
 ## Development and deployment
 
-Block IDs in `src/blocks.ts` are saved in world files. Append new definitions to preserve existing IDs. The terrain generator and texture atlas are in `src/world.ts` and `src/art.ts`. A worker generates 16 × 80 × 16 chunks and batches exposed faces. Water updates in `src/water.ts` run in bounded batches every 100 ms while there is work. Cell IDs 240–247 are reserved for flow. The renderer batches water changes before rebuilding affected chunks.
+Block IDs in `src/blocks.ts` are saved in world files. Append new definitions to preserve existing IDs. The terrain generator and texture atlas are in `src/world.ts` and `src/art.ts`. A worker generates 16 × 80 × 16 chunks and batches exposed faces. Water updates in `src/water.ts` run in bounded batches every 100 ms while there is work. Cell IDs 239–247 are reserved for submerged, falling and spreading water. The renderer prioritizes player edits and rebuilds up to two changed chunks per frame.
 
 Use feature branches and request owner review before merging into `master`. The Pages workflow is manual and restricted to `master`. It requires Pages enabled with GitHub Actions as the source. Confirm hosting and visibility with the owner before publishing.
