@@ -42,6 +42,36 @@ const data = async (p) =>
         }
       }),
   )
+async function testDrag(browser) {
+  const ctx = await browser.newContext()
+  await ctx.addInitScript(() => {
+    HTMLCanvasElement.prototype.requestPointerLock = () =>
+      Promise.reject(new DOMException('Denied', 'NotAllowedError'))
+  })
+  const p = await visit(ctx)
+  await p.click('#new')
+  await p.fill('#seed', 'Lake150')
+  await p.click('#start')
+  await p.waitForSelector('#drag')
+  await p.waitForSelector('#toast:empty', { state: 'attached' })
+  await p.mouse.move(500, 40)
+  await p.mouse.down()
+  await p.mouse.move(540, 690, { steps: 12 })
+  await p.mouse.up()
+  await p.keyboard.press('Escape')
+  await p.waitForSelector('#resume')
+  await p.click('#resume')
+  await p.waitForSelector('#drag')
+  await p.mouse.click(500, 300)
+  await p.keyboard.press('Escape')
+  await p.click('#quit')
+  await p.waitForSelector('#new')
+  const [s] = await data(p)
+  assert.ok(s.player.pitch < -1.4 && s.player.yaw < 0)
+  assert.deepEqual(s.edits, [[0, 23, 24, 0]])
+  await ctx.close()
+  console.log('Mouse lock denial: drag turned the camera and only the click removed a block.')
+}
 async function testConflict(browser) {
   const ctx = await browser.newContext()
   const a = await visit(ctx)
@@ -103,6 +133,7 @@ try {
   const file = join(dir, 'house.mycraft')
   try {
     await testConflict(browser)
+    await testDrag(browser)
     const p = await visit(await browser.newContext())
     await p.click('#new')
     await p.fill('#name', 'Test build')

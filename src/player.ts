@@ -27,7 +27,9 @@ export class Movement {
   keys = new Set<string>()
   velocity = 0
   space = -Infinity
+  private jumpQueued = false
   clear() {
+    this.jumpQueued = false
     this.keys.clear()
     this.space = -Infinity
   }
@@ -36,16 +38,22 @@ export class Movement {
       p.flying = !p.flying
       this.velocity = 0
       this.space = -Infinity
-    } else this.space = now
+      this.jumpQueued = false
+    } else {
+      this.space = now
+      this.jumpQueued = !p.flying
+    }
   }
   update(world: MapRead, p: Player, dt: number) {
     const held = (s: string) => Number(this.keys.has(s))
     const sneak = held('ShiftLeft') || held('ShiftRight')
     const forward = held('KeyW') - held('KeyS'),
       right = held('KeyD') - held('KeyA')
-    const water = world.get(Math.floor(p.x), Math.floor(p.y + 0.65), Math.floor(p.z)) === WATER
+    const swimming = () => world.get(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)) === WATER
+    const jump = this.jumpQueued || held('Space')
+    this.jumpQueued = false
     const speed =
-      (p.flying ? 10 : sneak ? 1.9 : water ? 3 : 5) *
+      (p.flying ? 10 : sneak ? 1.9 : swimming() ? 3 : 5) *
       (held('ControlLeft') || held('ControlRight') ? 1.65 : 1)
     const stride = speed / Math.max(1, Math.hypot(forward, right))
     const dx = (right * Math.cos(p.yaw) - forward * Math.sin(p.yaw)) * stride
@@ -56,8 +64,15 @@ export class Movement {
       const delta = dt / steps
       const grounded = blocked(world, { ...p, y: p.y - 0.025 })
       if (p.flying) this.velocity = (held('Space') - sneak) * speed
-      else if (water) this.velocity = held('Space') ? 4 : -2
-      else if (grounded && held('Space') && this.velocity <= 0) this.velocity = 8.5
+      else if (swimming()) {
+        // Keep swimming until the feet clear water. Give a surface kick
+        // against a bank, with the usual per-axis ceiling collision checks.
+        const nearSurface =
+          p.y % 1 > 0.75 &&
+          world.get(Math.floor(p.x), Math.floor(p.y) + 1, Math.floor(p.z)) !== WATER
+        const bank = nearSurface && blocked(world, { ...p, x: p.x + dx * 0.08, z: p.z + dz * 0.08 })
+        this.velocity = jump ? (bank ? 8.5 : 4) : -2
+      } else if (grounded && jump && this.velocity <= 0) this.velocity = 8.5
       else this.velocity = Math.max(-32, this.velocity - 26 * delta)
       const move = (axis: 'x' | 'y' | 'z', amount: number) => {
         const before = p[axis]

@@ -1,4 +1,5 @@
 import './style.css'
+import { mouseLook } from './look.ts'
 import { Vector3 } from 'three'
 import { logo } from './logo.ts'
 import { icons } from './art.ts'
@@ -59,7 +60,7 @@ function panel(next: string, heading: string, content: string) {
   screen.className = ''
   hud.hidden = true
   moves.clear()
-  if (document.pointerLockElement) document.exitPointerLock()
+  look.reset()
   screen.innerHTML =
     '<section class="panel"><h1>' +
     heading +
@@ -215,6 +216,7 @@ function controls() {
       [
         ['W A S D', 'Move'],
         ['Mouse', 'Look around'],
+        ['If capture fails', 'Drag to look'],
         ['Space', 'Jump / fly up / swim'],
         ['Double Space', 'Toggle flight'],
         ['Shift / Ctrl', 'Sneak or descend / sprint'],
@@ -399,13 +401,6 @@ function start(s: Save, revision = 0) {
   if (!revision) persist()
   toast('E  Inventory     ·     Esc  Pause     ·     Double Space  Fly')
 }
-function lock() {
-  try {
-    canvas.requestPointerLock()?.catch(() => toast('Click the game to enable mouse look'))
-  } catch {
-    toast('Click to capture the mouse')
-  }
-}
 function resume() {
   sample = performance.now()
   frames = 0
@@ -413,11 +408,8 @@ function resume() {
   screen.innerHTML = ''
   hud.hidden = false
   bar()
-  lock()
+  look.begin()
 }
-document.addEventListener('pointerlockchange', () => {
-  if (!document.pointerLockElement && mode === 'play') pause()
-})
 addEventListener('blur', () => {
   if (mode === 'play') pause()
 })
@@ -459,15 +451,12 @@ addEventListener('keydown', (e) => {
   }
 })
 addEventListener('keyup', (e) => moves.keys.delete(e.code))
-addEventListener('mousemove', (e) => {
-  if (!world || mode !== 'play' || !document.pointerLockElement) return
+function turn(dx: number, dy: number) {
+  if (!world || mode !== 'play') return
   const p = world.player
-  p.yaw = (p.yaw - e.movementX * sensitivity * 0.0004) % (Math.PI * 2)
-  p.pitch = Math.max(
-    -Math.PI / 2,
-    Math.min(Math.PI / 2, p.pitch - e.movementY * sensitivity * 0.0004),
-  )
-})
+  p.yaw = (p.yaw - dx * sensitivity * 0.0004) % (Math.PI * 2)
+  p.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, p.pitch - dy * sensitivity * 0.0004))
+}
 canvas.onwheel = (e) => {
   if (!world || mode !== 'play') return
   world.slot = (world.slot + Math.sign(e.deltaY) + 9) % 9
@@ -482,12 +471,8 @@ const target = () =>
     camera.getWorldDirection(direction).toArray(),
     world?.bar[world.slot] === WATER,
   )
-canvas.onmousedown = (e) => {
+function interact(button: number) {
   if (!world || mode !== 'play') return
-  if (!document.pointerLockElement) {
-    lock()
-    return
-  }
   const hit = target()
   if (!hit) return
   const {
@@ -495,13 +480,20 @@ canvas.onmousedown = (e) => {
     previous: [u, v, w],
     id,
   } = hit
-  if (e.button === 0 && land.set(x, y, z, 0)) burst(x, y, z, id)
-  if (e.button === 1) {
+  if (button === 0 && land.set(x, y, z, 0)) burst(x, y, z, id)
+  if (button === 1) {
     world.bar[world.slot] = id
     bar()
   }
-  if (e.button === 2 && !intersects(world.player, u, v, w)) land.set(u, v, w, world.bar[world.slot])
+  if (button === 2 && !intersects(world.player, u, v, w)) land.set(u, v, w, world.bar[world.slot])
 }
+const look = mouseLook(canvas, {
+  playing: () => mode === 'play',
+  turn,
+  interact,
+  pause,
+  hint: $('#drag'),
+})
 home()
 const seed = new URL(location.href).searchParams.get('seed')
 if (seed) newWorld(seed.slice(0, 64))

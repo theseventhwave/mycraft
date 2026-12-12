@@ -124,3 +124,41 @@ test('only dirty owner chunks are persisted, keeping concurrent edits and prior 
   next.committed()
   assert.equal(changes.pending().chunks.size, 0)
 })
+test('a quick jump between frames is consumed once, cleared by pause or a flight toggle', () => {
+  const floor = { get: (_x: number, y: number) => (y === 0 ? 3 : 0) }
+  const p = { x: 0.5, y: 1, z: 0.5, pitch: 0, yaw: 0, flying: false }
+  const m = new Movement()
+  m.jump(p, 0)
+  m.clear()
+  m.update(floor, p, 0.016)
+  assert.equal(p.y, 1)
+  m.jump(p, 400)
+  m.jump(p, 500)
+  assert.ok(p.flying)
+  m.jump(p, 800)
+  m.jump(p, 900)
+  m.update(floor, p, 0.016)
+  assert.equal(p.y, 1)
+  m.jump(p, 1300)
+  m.update(floor, p, 0.016)
+  assert.ok(p.y > 1)
+  m.update(floor, p, 1)
+  assert.equal(p.y, 1)
+})
+test('swimmers can exit Lake150 onto sand without flying', () => {
+  const { player: p, seed } = create('Lake', 'Lake150')
+  const terrain = new Terrain(seed),
+    cells = [terrain.generate(0, 0), terrain.generate(0, 1)]
+  const world = {
+    get: (x: number, y: number, z: number) => cells[Math.floor(z / 16)]?.[index(x, y, z & 15)] ?? 0,
+  }
+  const m = new Movement()
+  m.keys.add('KeyW')
+  for (let i = 0; i < 160; i++) m.update(world, p, 1 / 60)
+  assert.ok(p.y < 22 && p.z < 16)
+  m.keys.clear()
+  m.keys.add('KeyS')
+  m.keys.add('Space')
+  for (let i = 0; i < 180 && p.z < 18; i++) m.update(world, p, 1 / 60)
+  assert.ok(p.z >= 18 && p.y >= 22 && !p.flying)
+})

@@ -383,3 +383,16 @@ input[type='checkbox'] {
     font-size: 24px;
   }
 }
+#drag {
+  position: fixed;
+  left: 50%;
+  bottom: min(calc(10vw + 72px), 138px);
+  transform: translateX(-50%);
+  text-align: center;
+  background: #132032c9;
+  color: white;
+  padding: 4px 12px;
+  font-size: 21px;
+  width: max-content;
+  max-width: 94vw;
+}
