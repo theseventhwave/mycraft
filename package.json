@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "node tests/browser.mjs"
   },
   "dependencies": {
     "@fontsource/jersey-10": "^5.3.1",

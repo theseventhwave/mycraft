@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { atlas } from './art.ts'
-import { chunk, HEIGHT, index, key, random, SIZE, type Edit } from './world.ts'
+import { Changes, chunk, HEIGHT, index, key, random, SIZE, type Edit } from './world.ts'
 import { blocks, WATER } from './blocks.ts'
 import { mesh } from './mesh.ts'
 import Worker from './generate.worker.ts?worker'
@@ -171,7 +171,7 @@ type Chunk = { cells: Uint8Array; object: T.Mesh }
 type Job = { x: number; z: number; cells: Uint8Array; g: ReturnType<typeof mesh> }
 export class Landscape {
   chunks = new Map<string, Chunk>()
-  edits = new Map<string, Edit>()
+  edits = new Changes()
   worker = new Worker()
   queue: { x: number; z: number; d: number }[] = []
   pending = ''
@@ -183,7 +183,7 @@ export class Landscape {
     readonly panorama = false,
     edits: Edit[] = [],
   ) {
-    for (const e of edits) this.edits.set(e.slice(0, 3).join(','), e)
+    for (const e of edits) this.edits.record(e)
     this.worker.onmessage = ({ data }: { data: Job }) => {
       const { x, z, cells, g } = data
       this.pending = ''
@@ -210,15 +210,7 @@ export class Landscape {
     const { x, z } = this.queue.shift()!
     this.pending = key(x, z)
     this.processing = this.revision
-    const edits: Edit[] = []
-    for (const e of this.edits.values())
-      if (
-        e[0] >= x * SIZE - 1 &&
-        e[0] <= x * SIZE + SIZE &&
-        e[2] >= z * SIZE - 1 &&
-        e[2] <= z * SIZE + SIZE
-      )
-        edits.push(e)
+    const edits = this.edits.forChunk(x, z)
     this.worker.postMessage({ x, z, seed: this.seed, panorama: this.panorama, edits })
   }
   stream(px: number, pz: number, r: number) {
@@ -249,7 +241,7 @@ export class Landscape {
   }
   set(x: number, y: number, z: number, id: number) {
     if (y < 0 || y >= HEIGHT || !this.chunks.has(key(chunk(x), chunk(z)))) return false
-    this.edits.set([x, y, z].join(','), [x, y, z, id])
+    this.edits.record([x, y, z, id])
     this.revision++
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++)
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {

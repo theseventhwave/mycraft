@@ -290,7 +290,7 @@ function inventory() {
 }
 function snapshot() {
   const s = world!
-  s.edits = Array.from(land.edits.values())
+  s.edits = land.edits.snapshot()
   return s
 }
 async function persist() {
@@ -353,6 +353,8 @@ function lock() {
   }
 }
 function resume() {
+  sample = performance.now()
+  frames = 0
   mode = 'play'
   screen.innerHTML = ''
   hud.hidden = false
@@ -370,7 +372,11 @@ setInterval(() => {
   if (mode === 'play') persist()
 }, 4000)
 addEventListener('keydown', (e) => {
-  if (e.repeat || e.metaKey || e.altKey) return
+  if (e.metaKey || e.altKey) return
+  if (e.repeat) {
+    if (mode === 'play') e.preventDefault()
+    return
+  }
   if (e.code === 'Escape') {
     if (mode === 'play') pause()
     else if (mode === 'inventory' || mode === 'pause') resume()

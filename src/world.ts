@@ -193,3 +193,32 @@ function cabin(put: (x: number, y: number, z: number, b: number) => void) {
       put(x, 25, z, B.GRAVEL)
     }
 }
+
+// Index edits by the chunks whose geometry they affect, including border AO.
+// Streaming a new chunk should not scan the player's entire edit history.
+export class Changes {
+  private all = new Map<string, Edit>()
+  private regions = new Map<string, Map<string, Edit>>()
+
+  record(edit: Edit) {
+    const [x, y, z] = edit
+    const id = [x, y, z].join(',')
+    this.all.set(id, edit)
+    for (let i = chunk(x - 1); i <= chunk(x + 1); i++) {
+      for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
+        const k = key(i, j)
+        let region = this.regions.get(k)
+        if (!region) this.regions.set(k, (region = new Map()))
+        region.set(id, edit)
+      }
+    }
+  }
+
+  forChunk(cx: number, cz: number) {
+    return Array.from(this.regions.get(key(cx, cz))?.values() ?? [])
+  }
+
+  snapshot() {
+    return Array.from(this.all.values())
+  }
+}

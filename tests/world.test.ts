@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Terrain, index, HEIGHT } from '../src/world.ts'
+import { Changes, Terrain, index, HEIGHT } from '../src/world.ts'
 import { solid } from '../src/blocks.ts'
 import { create, parseSave } from '../src/save.ts'
 import { mesh } from '../src/mesh.ts'
@@ -78,4 +78,19 @@ test('picking, player bounds and collisions', () => {
   m.jump(p, 100)
   m.jump(p, 300)
   assert.ok(p.flying)
+})
+test('changes cover adjacent chunk halos and keep only the last edit', () => {
+  const changes = new Changes()
+  changes.record([0, 20, -1, 7])
+  changes.record([0, 20, -1, 0])
+  changes.record([5, 20, -5, 16])
+  assert.equal(changes.snapshot().length, 2)
+  assert.equal(changes.forChunk(0, -1).length, 2)
+  for (const [cx, cz] of [
+    [-1, 0],
+    [-1, -1],
+    [0, 0],
+  ])
+    assert.deepEqual(changes.forChunk(cx, cz), [[0, 20, -1, 0]])
+  assert.deepEqual(changes.forChunk(1, 0), [])
 })
