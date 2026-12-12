@@ -1,9 +1,9 @@
 import * as T from 'three'
 import { atlas } from './art.ts'
-import { Changes, chunk, HEIGHT, index, key, random, SIZE, type Edit } from './world.ts'
+import { Changes, Terrain, chunk, HEIGHT, index, key, random, SIZE, type Edit } from './world.ts'
 import { Water, type Cell } from './water.ts'
 import { blocks, WATER, isWater } from './blocks.ts'
-import { mesh, MeshQueue } from './mesh.ts'
+import { mesh, MeshQueue, underwater } from './mesh.ts'
 import Worker from './generate.worker.ts?worker'
 
 export const renderer = new T.WebGLRenderer({ antialias: false })
@@ -187,6 +187,7 @@ export class Landscape {
   private dirty = new MeshQueue()
   private elapsed = 0
   readonly water: Water
+  private terrain: Terrain
   constructor(
     readonly seed: string,
     readonly panorama = false,
@@ -194,6 +195,7 @@ export class Landscape {
     pendingWater: Cell[] = [],
   ) {
     this.water = new Water(pendingWater)
+    this.terrain = new Terrain(seed, panorama)
     for (const e of edits) this.edits.record(e, true)
     this.worker.onmessage = ({ data }: { data: Job }) => {
       const { x, z, cells, original, g } = data
@@ -258,7 +260,7 @@ export class Landscape {
   set(x: number, y: number, z: number, id: number) {
     if (y < 0 || y >= HEIGHT || !this.chunks.has(key(chunk(x), chunk(z)))) return false
     this.write([x, y, z, id], true)
-    this.water.changed(x, y, z, this.get(x, y + 1, z) === WATER)
+    this.water.changed(x, y, z, this.chunks.get(key(chunk(x), chunk(z)))!.cells)
     return true
   }
   updateWater(dt: number) {
@@ -266,7 +268,10 @@ export class Landscape {
       this.elapsed += dt
       if (this.elapsed >= 0.1) {
         this.elapsed -= 0.1
-        for (const edit of this.water.step(this.chunks)) this.write(edit)
+        const updates = this.water.step(this.chunks, (cx, cz) =>
+          this.terrain.generate(cx, cz, this.edits.forChunk(cx, cz)),
+        )
+        for (const edit of updates) this.write(edit)
       }
     }
     // Many cells can change in one wave. Bound geometry work per frame.
@@ -305,6 +310,7 @@ export class Landscape {
   }
   submerged() {
     const { x, y, z } = camera.position
-    return this.get(Math.floor(x), Math.floor(y), Math.floor(z)) === WATER
+    const region = this.chunks.get(key(chunk(x), chunk(z)))
+    return !!region && underwater(region.cells, x, y, z)
   }
 }

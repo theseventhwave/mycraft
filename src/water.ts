@@ -2,27 +2,80 @@ import { AIR, FILLED, FLOW, REACH, WATER, isFlow, isWater, solid, plant } from '
 import { chunk, HEIGHT, index, key, LAYER, SIZE, WIDTH, type Edit } from './world.ts'
 
 export type Cell = [number, number, number]
-const sides = [1, -1, WIDTH, -WIDTH]
 const budget = 192
 
-// Recompute from incoming water only. Falling columns never feed upwards.
-// Every horizontal step loses strength, so loops drain after a dam closes.
-function incoming(a: Uint8Array, i: number, y: number) {
-  if (isWater(a[i + LAYER])) {
-    // A repaired underwater block supports the surface, but a waterfall
-    // must keep falling. Neither becomes a permanent source.
-    return sides.some((offset) => a[i + offset] === WATER) ? FILLED : FLOW
+type Chunks = Map<string, { cells: Uint8Array; original?: Uint8Array }>
+const directions = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+] as const
+
+// A stream can spread across a bed or across a full water column that
+// reaches the bed. A falling column can't act as a floor for itself.
+function supported(a: Uint8Array, i: number) {
+  for (let j = i - LAYER; j >= 0; j -= LAYER) {
+    if (solid(a[j])) return true
+    if (a[j] !== WATER && a[j] !== FILLED) return false
   }
-  let distance = REACH + 1
-  for (const offset of sides) {
-    const id = a[i + offset]
-    if (!isWater(id)) continue
-    // Fall first. A column spreads again when it lands on a solid bed.
-    const bed = a[i + offset - LAYER]
-    if (y > 0 && bed !== WATER && bed !== FILLED && !solid(bed)) continue
-    distance = Math.min(distance, id === WATER || id === FILLED ? 1 : id - FLOW + 1)
+  return true
+}
+
+// Distances describe the current surface, not a guarantee of supply.
+// Trace through wet cells back to a real source before allowing any
+// expansion. Each dependency either goes up a layer or spends one step
+// of horizontal reach. Thus cycles can never supply themselves.
+type ReadChunk = (cx: number, cz: number) => Uint8Array
+class Supply {
+  private memo = new Map<string, number>()
+  private remote = new Map<string, Uint8Array>()
+  private read: ReadChunk
+  private chunks: Chunks
+  constructor(chunks: Chunks, read: ReadChunk) {
+    this.chunks = chunks
+    this.read = read
   }
-  return distance <= REACH ? FLOW + distance : AIR
+
+  private upstream(x: number, y: number, z: number, remaining: number): number {
+    const id = x + ',' + y + ',' + z + ',' + remaining
+    const old = this.memo.get(id)
+    if (old !== undefined) return old
+    const k = key(chunk(x), chunk(z))
+    // A long stream may cross the visible boundary. Inspect its upstream
+    // terrain and edits without activating or ticking any remote work.
+    let cells = this.chunks.get(k)?.cells ?? this.remote.get(k)
+    if (!cells) {
+      cells = this.read(chunk(x), chunk(z))
+      this.remote.set(k, cells)
+    }
+    const result = this.distance(x, y, z, cells, remaining)
+    this.memo.set(id, result)
+    return result
+  }
+
+  distance(x: number, y: number, z: number, a: Uint8Array, remaining: number): number {
+    const i = index(x & (SIZE - 1), y, z & (SIZE - 1))
+    const above = a[i + LAYER]
+    if (above === WATER) return 0
+    if (isFlow(above)) {
+      const vertical = this.upstream(x, y + 1, z, REACH)
+      if (vertical !== Infinity) return 0
+    }
+    if (!remaining) return Infinity
+    let best = Infinity
+    for (const [dx, dz] of directions) {
+      const j = i + dx + dz * WIDTH
+      const id = a[j]
+      if (!isWater(id) || !supported(a, j)) continue
+      if (id === WATER) return 1
+      // This edge costs one step. Only a strictly shorter path can improve best.
+      const parent = this.upstream(x + dx, y, z + dz, Math.min(remaining - 1, best - 2))
+      best = Math.min(best, parent + 1)
+      if (best === 1) return best
+    }
+    return best
+  }
 }
 
 export class Water {
@@ -56,10 +109,18 @@ export class Water {
   }
 
   // Wake only cells that can read this block as a supply or as support.
-  changed(x: number, y: number, z: number, supportChanged: boolean) {
+  changed(x: number, y: number, z: number, column?: Uint8Array) {
     this.add(x, y, z)
     this.add(x, y - 1, z)
-    for (let level = y; level <= y + Number(supportChanged); level++) {
+    // Changing a bed affects every donor resting on the same column.
+    // Include its first flowing cell, then stop at the end of the stack.
+    for (let level = y; level < HEIGHT; level++) {
+      if (level > y) {
+        if (!column) break
+        const i = index(x & (SIZE - 1), level, z & (SIZE - 1))
+        if (!isWater(column[i])) break
+        if (level > y + 1 && column[i - LAYER] !== WATER && column[i - LAYER] !== FILLED) break
+      }
       this.add(x - 1, level, z)
       this.add(x + 1, level, z)
       this.add(x, level, z - 1)
@@ -108,9 +169,9 @@ export class Water {
     return this.queue.size > 0
   }
 
-  // Read the same padded cells as the mesher, even at unloaded borders.
-  // Decide a whole wave before applying writes so iteration order is immaterial.
-  step(chunks: Map<string, { cells: Uint8Array }>) {
+  // Read one immutable batch. All proofs expire before applying its writes.
+  step(chunks: Chunks, read: ReadChunk) {
+    const supply = new Supply(chunks, read)
     const writes: Edit[] = []
     const supportChanges = new Set<Edit>()
     let remaining = budget
@@ -119,26 +180,38 @@ export class Water {
       this.queue.delete(cell)
       const [x, y, z] = cell
       const k = key(chunk(x), chunk(z))
-      const a = chunks.get(k)?.cells
-      if (!a) {
+      const regionData = chunks.get(k)
+      if (!regionData) {
         this.unloaded(k)
         continue
+      }
+      const a = regionData.cells
+      const i = index(x & (SIZE - 1), y, z & (SIZE - 1))
+      const was = a[i]
+      if (was === AIR || isFlow(was) || plant(was)) {
+        const distance = supply.distance(x, y, z, a, REACH)
+        const lake = regionData.original?.[i] === WATER
+        const next = distance === Infinity ? AIR : distance === 0 && lake ? FILLED : FLOW + distance
+        if (next !== was && (next || !plant(was))) {
+          const edit: Edit = [x, y, z, next]
+          writes.push(edit)
+          if (was === FILLED || next === FILLED) supportChanges.add(edit)
+        }
       }
       const region = this.regions.get(k)!
       region.delete(cell.join(','))
       if (!region.size) this.regions.delete(k)
       this.dirty.set(k, ++this.revision)
-      const i = index(x & (SIZE - 1), y, z & (SIZE - 1))
-      const was = a[i]
-      if (was !== AIR && !isFlow(was) && !plant(was)) continue
-      const next = incoming(a, i, y)
-      if (next !== was && (next || !plant(was))) {
-        const edit: Edit = [x, y, z, next]
-        writes.push(edit)
-        if (was === FILLED || next === FILLED) supportChanges.add(edit)
-      }
     }
-    for (const edit of writes) this.changed(edit[0], edit[1], edit[2], supportChanges.has(edit))
+    for (const edit of writes) {
+      const [x, y, z] = edit
+      this.changed(
+        x,
+        y,
+        z,
+        supportChanges.has(edit) ? chunks.get(key(chunk(x), chunk(z)))!.cells : undefined,
+      )
+    }
     return writes
   }
 }
