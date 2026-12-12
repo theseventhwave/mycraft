@@ -25,17 +25,84 @@ const data = async (p) =>
         const open = indexedDB.open('mycraft-v1')
         open.onerror = () => reject(open.error)
         open.onsuccess = () => {
-          const req = open.result.transaction('worlds').objectStore('worlds').getAll()
-          req.onsuccess = () => resolve(req.result)
-          req.onerror = () => reject(req.error)
+          const tx = open.result.transaction(['worlds', 'chunks'])
+          const headers = tx.objectStore('worlds').getAll()
+          const records = tx.objectStore('chunks').getAll()
+          const keys = tx.objectStore('chunks').getAllKeys()
+          tx.onabort = () => reject(tx.error)
+          tx.oncomplete = () => {
+            open.result.close()
+            resolve(
+              headers.result.map((h) => ({
+                ...h,
+                edits: records.result.filter((_, i) => keys.result[i][0] === h.id).flat(),
+              })),
+            )
+          }
         }
       }),
   )
+async function testConflict(browser) {
+  const ctx = await browser.newContext()
+  const a = await visit(ctx)
+  // Exercise the pre-upgrade layout, including a saved edit across a boundary.
+  const old = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
+  old.player = { ...old.player, x: 0.5, y: 24, z: 24.5, pitch: -1.55, yaw: 0, flying: false }
+  await a.evaluate(
+    (world) =>
+      new Promise((resolve, reject) => {
+        const req = indexedDB.open('mycraft-v1', 1)
+        req.onupgradeneeded = () =>
+          req.result.createObjectStore('worlds', { keyPath: 'id' }).add(world)
+        req.onsuccess = () => {
+          req.result.close()
+          resolve()
+        }
+        req.onerror = () => reject(req.error)
+      }),
+    old,
+  )
+  await a.click('#worlds')
+  await a.waitForSelector('.world')
+  assert.deepEqual((await data(a))[0].edits.sort(), old.edits.slice().sort())
+  await a.click('.world button.primary')
+  await a.waitForSelector('#hotbar')
+  await a.keyboard.press('Escape')
+  await a.waitForSelector('#quit')
+  const b = await ctx.newPage()
+  b.setDefaultTimeout(6000)
+  await b.goto(base)
+  await b.click('#worlds')
+  await b.click('.world button.primary')
+  await b.waitForFunction(() => !!document.pointerLockElement)
+  await b.waitForSelector('#toast:empty', { state: 'attached' })
+  await b.mouse.click(600, 350)
+  await b.keyboard.press('Escape')
+  await b.click('#quit')
+  await b.waitForSelector('#new')
+  const latest = (await data(b))[0]
+  assert.ok(latest.edits.some((e) => e.join(',') === '0,23,24,0'))
+  await a.bringToFront()
+  await a.click('#quit')
+  await a.waitForSelector('#copy')
+  await a.click('#copy')
+  await a.waitForSelector('#new')
+  const copies = await data(a)
+  assert.equal(copies.length, 2)
+  assert.deepEqual(
+    copies.find((s) => s.id === old.id),
+    latest,
+  )
+  assert.deepEqual(copies.find((s) => s.id !== old.id).edits.sort(), old.edits.slice().sort())
+  await ctx.close()
+  console.log('Migration and two-tab conflict passed. Both builds survived.')
+}
 let context
 try {
   const browser = await chromium.launch(options)
   const file = join(dir, 'house.mycraft')
   try {
+    await testConflict(browser)
     const p = await visit(await browser.newContext())
     await p.click('#new')
     await p.fill('#name', 'Test build')
@@ -83,7 +150,7 @@ try {
   await p.waitForSelector('.world')
   const saves = await data(p)
   assert.equal(new Set(saves.map((s) => s.id)).size, 2)
-  for (const s of saves) assert.deepEqual(s.edits, source.edits)
+  for (const s of saves) assert.deepEqual(s.edits.sort(), source.edits.slice().sort())
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await p.locator('.world button:last-child').first().click()
   await p.getByText(/Seed link copied/).waitFor()

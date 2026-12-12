@@ -200,10 +200,13 @@ export class Changes {
   private all = new Map<string, Edit>()
   private regions = new Map<string, Map<string, Edit>>()
 
-  record(edit: Edit) {
+  private dirty = new Map<string, Edit>()
+
+  record(edit: Edit, loaded = false) {
     const [x, y, z] = edit
     const id = [x, y, z].join(',')
     this.all.set(id, edit)
+    if (!loaded) this.dirty.set(key(chunk(x), chunk(z)), edit)
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++) {
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
         const k = key(i, j)
@@ -216,6 +219,27 @@ export class Changes {
 
   forChunk(cx: number, cz: number) {
     return Array.from(this.regions.get(key(cx, cz))?.values() ?? [])
+  }
+
+  // Only the owning chunk persists an edit, even at a mesh boundary.
+  // New edits during an in-flight transaction must survive its acknowledgement.
+  pending() {
+    const changes = new Map(this.dirty)
+    const chunks = new Map<string, Edit[]>()
+    for (const [k, [x, , z]] of changes) {
+      const cx = chunk(x),
+        cz = chunk(z)
+      chunks.set(
+        k,
+        this.forChunk(cx, cz).filter(([u, , v]) => chunk(u) === cx && chunk(v) === cz),
+      )
+    }
+    return {
+      chunks,
+      committed: () => {
+        for (const [k, last] of changes) if (this.dirty.get(k) === last) this.dirty.delete(k)
+      },
+    }
   }
 
   snapshot() {

@@ -99,28 +99,3 @@ export function parseSave(json: string): Save {
     edits: s.edits,
   }
 }
-let db: Promise<IDBDatabase>
-function database() {
-  return (db ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open('mycraft-v1', 1)
-    req.onupgradeneeded = () => req.result.createObjectStore('worlds', { keyPath: 'id' })
-    req.onerror = () => reject(req.error)
-    req.onsuccess = () => resolve(req.result)
-  }))
-}
-async function request<T>(
-  mode: IDBTransactionMode,
-  action: (store: IDBObjectStore) => IDBRequest<T>,
-) {
-  const tx = (await database()).transaction('worlds', mode)
-  return new Promise<T>((resolve, reject) => {
-    const req = action(tx.objectStore('worlds'))
-    tx.oncomplete = () => resolve(req.result)
-    tx.onabort = () => reject(tx.error)
-  })
-}
-export const list = () => request<Save[]>('readonly', (s) => s.getAll())
-export function save(world: Save) {
-  world.updated = Date.now()
-  return request('readwrite', (s) => s.put(world))
-}

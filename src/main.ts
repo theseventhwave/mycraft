@@ -5,8 +5,11 @@ import { icons } from './art.ts'
 import { blocks, WATER } from './blocks.ts'
 import { camera, renderer, draw, Landscape, highlight, burst } from './view.ts'
 import { Movement, pick, intersects } from './player.ts'
-import { create, parseSave, save, list, limit, type Save } from './save.ts'
+import { create, parseSave, limit, type Save } from './save.ts'
 
+import { Writer, Conflict, UpgradeBlocked, load, list, insert } from './storage.ts'
+
+let writer: Writer
 const $ = (s: string) => document.querySelector<HTMLElement>(s)!
 const canvas = renderer.domElement,
   screen = $('#screen'),
@@ -131,7 +134,7 @@ function download(s: Save) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
-async function copySeed(s: Save) {
+async function copySeed(s: Pick<Save, 'seed'>) {
   const url = new URL(location.href)
   url.searchParams.set('seed', s.seed)
   try {
@@ -159,7 +162,7 @@ async function worlds() {
     try {
       if (f.size > limit) throw Error()
       const s = parseSave(await f.text())
-      await save(s)
+      await insert(s)
       if (mode === 'worlds') worlds()
       toast('Imported as a separate copy')
     } catch {
@@ -179,13 +182,29 @@ async function worlds() {
       el.querySelector('p')!.textContent =
         new Date(s.updated).toLocaleDateString() + ' · Seed ' + s.seed
       const [play, send, link] = el.querySelectorAll('button')
-      play.onclick = () => start(s)
-      send.onclick = () => download(s)
+      play.onclick = async () => {
+        try {
+          const { world, revision } = await load(s.id)
+          if (el.isConnected) start(world, revision)
+        } catch {
+          toast('Could not open this world.')
+        }
+      }
+      send.onclick = async () => {
+        try {
+          download((await load(s.id)).world)
+        } catch {
+          toast('Could not export this world.')
+        }
+      }
       link.onclick = () => copySeed(s)
       library.append(el)
     }
-  } catch {
-    library.textContent = 'Storage unavailable. Check browser permissions.'
+  } catch (error) {
+    library.textContent =
+      error instanceof UpgradeBlocked
+        ? error.message
+        : 'Storage unavailable. Check browser permissions.'
   }
 }
 function controls() {
@@ -289,16 +308,53 @@ function inventory() {
   click('back', resume)
 }
 function snapshot() {
-  const s = world!
-  s.edits = land.edits.snapshot()
-  return s
+  return { ...world!, edits: land.edits.snapshot() }
+}
+function conflict() {
+  panel(
+    'conflict',
+    'Newer save found',
+    '<p>Another tab saved this world. Keep your build in a separate world, or discard this tab’s changes and load the latest save.</p>' +
+      button('copy', 'Save My Copy', true) +
+      button('export', 'Export This Version') +
+      button('reload', 'Discard & Reload'),
+  )
+  click('export', () => download(snapshot()))
+  click('copy', async () => {
+    const copy = snapshot()
+    copy.id = crypto.randomUUID()
+    copy.updated = Date.now()
+    copy.name = copy.name.slice(0, 33) + ' (copy)'
+    try {
+      await insert(copy)
+      home()
+      toast('Saved as a separate world')
+    } catch {
+      toast('Cannot save copy. Export this version to keep it.')
+    }
+  })
+  click('reload', async () => {
+    try {
+      const latest = await load(world!.id)
+      start(latest.world, latest.revision)
+    } catch {
+      toast('Cannot reload. Export this version to keep it.')
+    }
+  })
 }
 async function persist() {
-  if (!world) return
+  if (!world || mode === 'conflict') return false
+  const active = writer
   try {
-    await save(snapshot())
-  } catch {
-    toast('Save failed. Export your world before leaving.')
+    await active.save(world, land.edits)
+    return true
+  } catch (error) {
+    if (active === writer && world) {
+      if (error instanceof Conflict) conflict()
+      else if (error instanceof UpgradeBlocked) toast(error.message)
+      else toast('Save failed. Export your world before leaving.')
+    }
+    return false
   }
 }
 function pause() {
@@ -325,24 +381,22 @@ function pause() {
   click('export', () => download(snapshot()))
   click('link', () => copySeed(world!))
   click('quit', async () => {
-    try {
-      await save(snapshot())
-      home()
-    } catch {
-      toast('Save failed. Export your world first.')
-    }
+    const active = writer
+    if ((await persist()) && active === writer && mode === 'pause') home()
   })
   persist()
 }
-function start(s: Save) {
+function start(s: Save, revision = 0) {
+  writer = new Writer(revision)
   land.dispose()
   land = new Landscape(s.seed, false, s.edits)
   world = s
+  s.edits = [] // Landscape now owns the live edits.
   moves.velocity = 0
   moves.clear()
   highlight()
   resume()
-  persist()
+  if (!revision) persist()
   toast('E  Inventory     ·     Esc  Pause     ·     Double Space  Fly')
 }
 function lock() {
@@ -367,12 +421,14 @@ document.addEventListener('pointerlockchange', () => {
 addEventListener('blur', () => {
   if (mode === 'play') pause()
 })
-addEventListener('pagehide', persist)
+addEventListener('pagehide', () => {
+  if (mode === 'play' || mode === 'inventory') persist()
+})
 setInterval(() => {
   if (mode === 'play') persist()
 }, 4000)
 addEventListener('keydown', (e) => {
-  if (e.metaKey || e.altKey) return
+  if (mode === 'conflict' || e.metaKey || e.altKey) return
   if (e.repeat) {
     if (mode === 'play') e.preventDefault()
     return

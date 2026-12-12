@@ -94,3 +94,33 @@ test('changes cover adjacent chunk halos and keep only the last edit', () => {
     assert.deepEqual(changes.forChunk(cx, cz), [[0, 20, -1, 0]])
   assert.deepEqual(changes.forChunk(1, 0), [])
 })
+test('only dirty owner chunks are persisted, keeping concurrent edits and prior blocks', () => {
+  const changes = new Changes()
+  changes.record([0, 20, 0, 3], true)
+  assert.equal(changes.pending().chunks.size, 0)
+  changes.record([1, 21, 1, 7])
+  const write = changes.pending()
+  assert.deepEqual(
+    [...write.chunks],
+    [
+      [
+        '0,0',
+        [
+          [0, 20, 0, 3],
+          [1, 21, 1, 7],
+        ],
+      ],
+    ],
+  )
+  changes.record([0, 20, 0, 0])
+  changes.record([-1, 20, 0, 5])
+  write.committed()
+  const next = changes.pending()
+  assert.deepEqual(next.chunks.get('0,0'), [
+    [0, 20, 0, 0],
+    [1, 21, 1, 7],
+  ])
+  assert.deepEqual(next.chunks.get('-1,0'), [[-1, 20, 0, 5]])
+  next.committed()
+  assert.equal(changes.pending().chunks.size, 0)
+})

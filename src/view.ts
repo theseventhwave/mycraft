@@ -183,7 +183,7 @@ export class Landscape {
     readonly panorama = false,
     edits: Edit[] = [],
   ) {
-    for (const e of edits) this.edits.record(e)
+    for (const e of edits) this.edits.record(e, true)
     this.worker.onmessage = ({ data }: { data: Job }) => {
       const { x, z, cells, g } = data
       this.pending = ''
