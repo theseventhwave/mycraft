@@ -182,15 +182,22 @@ test('the lip of an enclosed shaft overflows from either direct or lateral suppl
   }
 })
 
-function trench() {
-  const w = world([-12, 49, 14], [12, 50, 16])
+function trench(minZ = 14, maxY = 50) {
+  const w = world([-12, 49, minZ], [12, maxY, 16])
   w.kind.fill(ROCK)
   for (let x = -11; x <= 11; x++) put(w, w.box.at(x, 50, 15), AIR)
   return w
 }
 
-test('a gate closed after two waves protects the poppy across reload, slices and queue orders', () => {
-  const w = trench()
+test('closing the gate during wave three cancels the pending poppy arrival across a reload', () => {
+  const w = trench(-2, 53)
+  // A separate 12 × 16 curtain falls three steps. Its 192 offers put the
+  // poppy on opposite sides of the slice boundary when donor order reverses.
+  for (let x = -12; x < 0; x++)
+    for (let z = -2; z <= 13; z++) {
+      put(w, w.box.at(x, 53, z), SOURCE)
+      for (let y = 50; y <= 52; y++) put(w, w.box.at(x, y, z), AIR)
+    }
   const gate = w.box.at(-2, 50, 15),
     flower = w.box.at(0, 50, 15)
   put(w, gate, ROCK)
@@ -201,12 +208,42 @@ test('a gate closed after two waves protects the poppy across reload, slices and
   s.wave()
   s.wave()
   assert.equal(s.bytes[flower - 1], 242)
+  assert.equal(s.waiting.length, 194)
+  assert.ok(s.waiting.some((e) => w.box.edges[e] === flower))
+  const open = s.checkpoint()
+  // Closing immediately provides the expected state after cancellation.
   s.edit(gate, ROCK)
-  for (const budget of [1, 2, 191, 192, 193]) {
-    const copy = Simulation.restore(s.checkpoint())
-    copy.settle({ paused: new Set(['0,0']), budget, order: [...w.box.order].reverse() })
-    settled(copy)
-    assert.equal(copy.world.kind[flower], FLOWER)
+  settled(s)
+  assert.equal(s.world.kind[flower], FLOWER)
+
+  const paused = new Set(['0,0']) // The poppy's owner can receive but cannot forward.
+  for (const order of [w.box.order, [...w.box.order].reverse()]) {
+    for (const budget of [1, 2, 191, 192, 193]) {
+      const options = { paused, order, budget }
+      // Interrupt once at the first full slice and once just before publication.
+      for (const beforePublish of [false, true]) {
+        const copy = Simulation.restore(open)
+        const wave = copy.prepare(options)
+        const slices = Math.floor(copy.waiting.length / budget)
+        const yields = beforePublish ? slices + 1 : 1
+        for (let i = 0; i < yields; i++) assert.equal(wave.next().done, false)
+        assert.equal(copy.checkpoint(), open)
+        copy.edit(gate, ROCK)
+        assert.deepEqual(wave.next(), { done: true, value: false })
+        settled(copy)
+        assert.equal(copy.world.kind[flower], FLOWER)
+        assert.equal(copy.checkpoint(), s.checkpoint())
+      }
+
+      // Let the exact same batch publish first. Closing cannot restore a washed plant.
+      const live = Simulation.restore(open)
+      assert.ok(live.wave(options))
+      assert.equal(live.bytes[flower], 243)
+      live.edit(gate, ROCK)
+      settled(live)
+      assert.equal(live.bytes[flower], 0)
+      assert.equal(live.world.kind[flower], AIR)
+    }
   }
 })
 
@@ -235,8 +272,25 @@ test('the bend at a four-chunk corner refills all six downstream cells', () => {
   s.wave()
   s.wave()
   s.edit(fall, AIR)
-  const copy = Simulation.restore(s.checkpoint())
-  copy.wave({ paused: new Set(['-1,1']) })
+  const bend = w.box.at(-1, 50, 16)
+  const first = w.box.at(0, 50, 16)
+  const delayed = Simulation.restore(s.checkpoint())
+  const paused = new Set([w.box.owner[bend]])
+  for (let i = 0; i < 2; i++) {
+    assert.ok(s.wave())
+    assert.ok(delayed.wave({ paused }))
+  }
+  assert.equal(delayed.bytes[bend], 241)
+  assert.equal(delayed.bytes[first], 0)
+  assert.ok(s.wave())
+  assert.equal(s.bytes[first], 242)
+  assert.equal(delayed.wave({ paused }), false)
+  assert.equal(delayed.bytes[first], 0)
+  assert.ok(delayed.waiting.some((e) => Math.floor(e / 5) === bend && w.box.edges[e] === first))
+  const copy = Simulation.restore(delayed.checkpoint())
+  assert.equal(copy.wave({ paused }), false)
+  assert.ok(copy.wave())
+  assert.equal(copy.checkpoint(), s.checkpoint())
   settled(copy)
   settled(s)
   for (let x = 0; x <= 5; x++) assert.equal(copy.bytes[w.box.at(x, 50, 16)], 242 + x)

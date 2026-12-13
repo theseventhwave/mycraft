@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   AIR,
+  ALL,
   SOURCE,
   ROCK,
   FLOWER,
@@ -227,10 +228,12 @@ test('cold troughs retain all supported distances independently of the wall acro
     const saved = JSON.parse(s.checkpoint())
     // Only local bytes are needed for this surface interpolation.
     const at = (x: number) => saved.flow[w.box.at(x, 0, 0)]
+    assert.notEqual(w.box.owner[w.box.at(15, 0, 0)], w.box.owner[w.box.at(16, 0, 0)])
     assert.equal(at(15), closed ? 251 : 243)
+    assert.equal(at(16), closed ? 252 : 244)
     assert.equal(at(19), closed ? 255 : 247)
-    const height = (surface(at(14)) + surface(at(15))) / 2
-    assert.equal(height > 0.8, closed)
+    const height = (surface(at(15)) + surface(at(16))) / 2
+    assert.ok(Math.abs(height - (closed ? 0.88 : 0.63)) < 1e-12)
     assert.equal(Simulation.restore(s.checkpoint()).checkpoint(), s.checkpoint())
   }
 })
@@ -247,6 +250,32 @@ test('contradictory settled imports are rejected, including missing water', () =
   save.kind[p - 1] = SOURCE
   save.permits[p - 1] = 31
   assert.throws(() => Simulation.restore(JSON.stringify(save)), /Contradictory/)
+})
+
+test('replaying a source preserves its permissions, removing and replacing it arms all faces', () => {
+  const w = world([0, 0, 0], [1, 0, 0])
+  for (let mask = 0; mask <= ALL; mask++) {
+    put(w, 0, SOURCE, mask)
+    const s = new Simulation(w)
+    const saved = s.checkpoint()
+    s.edit(0, SOURCE)
+    assert.equal(s.world.permits[0], mask)
+    assert.equal(s.checkpoint(), saved)
+    const copy = Simulation.restore(s.checkpoint())
+    copy.settle()
+    assert.equal(copy.bytes[1], mask & 1 ? 241 : 0)
+
+    copy.edit(0, AIR)
+    copy.edit(0, SOURCE)
+    assert.equal(copy.world.permits[0], ALL)
+    assert.ok(copy.wave())
+    assert.equal(copy.bytes[1], 241)
+    // Derived water occupies an air cell. Digging it still clears the flow.
+    copy.edit(1, AIR)
+    assert.equal(copy.bytes[1], 0)
+    assert.ok(copy.wave())
+    assert.equal(copy.bytes[1], 241)
+  }
 })
 
 test('rechecking dormant air after reload cannot enable an unrelated tap', () => {

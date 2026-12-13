@@ -52,6 +52,8 @@ export class Simulation {
   edit(p: number, kind: number) {
     const w = this.world
     const before = w.kind[p]
+    // Replaying a source preserves its open faces. AIR can still dig out flow.
+    if (before === SOURCE && kind === SOURCE) return
     put(w, p, kind)
     // A direct opening authorizes only the faces pointing into the cut.
     if ((before === ROCK || before === SOURCE) && (kind === AIR || kind === FLOWER)) {
