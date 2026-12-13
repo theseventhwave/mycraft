@@ -6,6 +6,7 @@ const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL })
 try {
   const p = await browser.newPage()
   await p.addInitScript(() => {
+    HTMLCanvasElement.prototype.requestPointerLock = undefined
     window.writes = []
     const put = IDBObjectStore.prototype.put
     IDBObjectStore.prototype.put = function (value, ...args) {
@@ -53,6 +54,7 @@ try {
     idle,
   )
   assert.ok(idle.every((w) => w.store === 'worlds' && !w.count && !w.pending))
+  await p.mouse.click(600, 350) // Activate click-to-look without pointer lock.
   await p.mouse.click(600, 350)
   await p.keyboard.press('Escape')
   await p.click('#quit')

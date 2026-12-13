@@ -14,7 +14,15 @@ const dir = await mkdtemp(join(tmpdir(), 'mycraft-test-'))
 const options = { headless: true, channel: process.env.CHROME_CHANNEL }
 const start = () => chromium.launchPersistentContext(join(dir, 'profile'), options)
 const errors = []
+const waterOnly = process.argv.includes('--water')
+// No OS pointer capture during the water and persistence suite.
+async function aim(p) {
+  if (!waterOnly) return p.waitForFunction(() => !!document.pointerLockElement)
+  await p.waitForSelector('#look-hint')
+  await p.locator('canvas').click({ position: { x: 600, y: 350 } })
+}
 const visit = async (ctx) => {
+  if (waterOnly) await denyCapture(ctx)
   const p = ctx.pages()[0] ?? (await ctx.newPage())
   p.setDefaultTimeout(6000)
   p.on('pageerror', (e) => errors.push(e.message))
@@ -28,18 +36,23 @@ const data = async (p) =>
         const open = indexedDB.open('mycraft-v1')
         open.onerror = () => reject(open.error)
         open.onsuccess = () => {
-          const tx = open.result.transaction(['worlds', 'chunks', 'water'])
+          const tx = open.result.transaction(['worlds', 'chunks', 'water', 'channels'])
           const headers = tx.objectStore('worlds').getAll()
           const records = tx.objectStore('chunks').getAll()
           const keys = tx.objectStore('chunks').getAllKeys()
           const water = tx.objectStore('water').getAll()
+          const channels = tx.objectStore('channels').getAll()
           const waterKeys = tx.objectStore('water').getAllKeys()
+          const channelKeys = tx.objectStore('channels').getAllKeys()
           tx.onabort = () => reject(tx.error)
           tx.oncomplete = () => {
             open.result.close()
             resolve(
               headers.result.map((h) => ({
                 ...h,
+                channels: channels.result
+                  .filter((_, i) => channelKeys.result[i][0] === h.id)
+                  .flat(),
                 water: water.result.filter((_, i) => waterKeys.result[i][0] === h.id).flat(),
                 edits: records.result.filter((_, i) => keys.result[i][0] === h.id).flat(),
               })),
@@ -57,7 +70,7 @@ async function testWater(browser) {
   const p = await visit(ctx)
   const play = async () => {
     await p.locator('.world button.primary').first().click()
-    await p.waitForFunction(() => !!document.pointerLockElement)
+    await aim(p)
     await p.waitForSelector('#toast:empty', { state: 'attached' })
   }
   const quit = async () => {
@@ -77,10 +90,29 @@ async function testWater(browser) {
   // Break the brick gate, then save before the waterfall has reached the pool.
   await click('left')
   const partial = await quit()
-  assert.ok(partial.water.length)
+  assert.ok(partial.water.length || partial.operations.length)
   await p.reload()
   await p.click('#worlds')
   await play()
+  await p.evaluate(() => {
+    window.frameGaps = []
+    window.inputGaps = []
+    // Measure event timestamp to the next animation callback, including
+    // dispatch delay. This excludes display scanout and hardware latency.
+    const onInput = (e) => {
+      requestAnimationFrame(() => window.inputGaps.push(performance.now() - e.timeStamp))
+    }
+    addEventListener('keydown', onInput)
+    addEventListener('keyup', onInput)
+    let last = performance.now()
+    const sample = () => {
+      const now = performance.now()
+      window.frameGaps.push(now - last)
+      last = now
+      window.sampler = requestAnimationFrame(sample)
+    }
+    window.sampler = requestAnimationFrame(sample)
+  })
   // Rise above trees before flying beyond the streaming radius and back.
   const travel = async (key, axis, goal, direction) => {
     await p.keyboard.down(key)
@@ -103,8 +135,40 @@ async function testWater(browser) {
   await travel('w', 2, -82, -1)
   await travel('s', 2, 18, 1)
   await p.keyboard.up('Control')
+  // Wait for a complete autosave after travelling beyond the stream.
+  const finish = Date.now() + 20000
+  while (Date.now() < finish) {
+    const [current] = await data(p)
+    if (
+      !current.water.length &&
+      !current.operations.length &&
+      current.edits.filter((e) => isFlow(e[3])).length === 379
+    )
+      break
+    await p.waitForTimeout(250)
+  }
+  const gaps = await p.evaluate(() => {
+    cancelAnimationFrame(window.sampler)
+    return window.frameGaps
+  })
+  if (gaps.length) {
+    gaps.sort((a, b) => a - b)
+    console.log('Waterworks frame intervals during flight (ms)', {
+      samples: gaps.length,
+      p95: gaps[Math.floor(gaps.length * 0.95)],
+      longest: gaps.at(-1),
+    })
+  }
+  const inputs = await p.evaluate(() => window.inputGaps)
+  assert.ok(inputs.length >= 6)
+  console.log('Flight key to next animation callback (ms)', {
+    samples: inputs.length,
+    longest: Math.max(...inputs),
+  })
   const filled = await quit()
   assert.deepEqual(filled.water, [])
+  assert.equal(filled.edits.filter((e) => isFlow(e[3])).length, 379)
+  assert.ok(filled.channels.length > 0)
   assert.ok(filled.edits.some((e) => e.join() === [2, 25, 15, FLOW].join()))
   assert.ok(filled.edits.some(([x, y, z, id]) => x === 5 && y === 23 && z === 17 && isFlow(id)))
   // Restore the original camera to aim exactly at the gate in a portable copy.
@@ -127,6 +191,7 @@ async function testWater(browser) {
       (w) =>
         w.name === filled.name + ' (copy)' &&
         !w.water.length &&
+        !w.operations.length &&
         w.edits.some((e) => e.join() === [0, 27, 15, BRICK].join()),
     )
   }
@@ -248,7 +313,7 @@ async function testMouseButtons(browser, drag) {
   await p.click('#worlds')
   await p.click('.world button.primary')
   if (drag) await p.waitForSelector('#look-hint')
-  else await p.waitForFunction(() => !!document.pointerLockElement)
+  else await aim(p)
   await p.waitForFunction(() => parseInt(document.querySelector('#stats').textContent) > 0)
   if (drag) await p.mouse.move(500, 300)
   await p.mouse.down()
@@ -373,7 +438,7 @@ async function testDelayedSave(browser) {
   await installLegacy(p, initial)
   await p.click('#worlds')
   await p.click('.world button.primary')
-  await p.waitForFunction(() => !!document.pointerLockElement)
+  await aim(p)
   await p.waitForFunction(() => parseInt(document.querySelector('#stats').textContent) > 0)
   // Keep a competing writer open until the player has fallen. Queue a read
   // directly behind the pause save so another autosave cannot mask the bug.
@@ -393,10 +458,11 @@ async function testDelayedSave(browser) {
           keepBusy()
           window.queueRead = () =>
             new Promise((done, fail) => {
-              const tx = db.transaction(['worlds', 'chunks', 'water'])
+              const tx = db.transaction(['worlds', 'chunks', 'water', 'channels'])
               const headers = tx.objectStore('worlds').getAll()
               const chunks = tx.objectStore('chunks').getAll()
               const water = tx.objectStore('water').getAll()
+              const channels = tx.objectStore('channels').getAll()
               tx.onabort = () => fail(tx.error)
               tx.oncomplete = () => {
                 db.close()
@@ -404,6 +470,7 @@ async function testDelayedSave(browser) {
                   ...headers.result[0],
                   edits: chunks.result.flat(),
                   water: water.result.flat(),
+                  channels: channels.result.flat(),
                 })
               }
             })
@@ -417,7 +484,7 @@ async function testDelayedSave(browser) {
     window.firstSave = window.queueRead()
   })
   await p.click('#resume')
-  await p.waitForFunction(() => !!document.pointerLockElement)
+  await aim(p)
   await p.mouse.down({ button: 'middle' })
   await p.mouse.up({ button: 'middle' })
   await p.mouse.down()
@@ -465,7 +532,7 @@ async function testConflict(browser) {
   await b.goto(base)
   await b.click('#worlds')
   await b.click('.world button.primary')
-  await b.waitForFunction(() => !!document.pointerLockElement)
+  await aim(b)
   await b.waitForSelector('#toast:empty', { state: 'attached' })
   await b.mouse.click(600, 350)
   await b.keyboard.press('Escape')
@@ -488,104 +555,138 @@ async function testConflict(browser) {
   await ctx.close()
   console.log('Migration and two-tab conflict passed. Both builds survived.')
 }
-let context
-try {
-  const browser = await chromium.launch(options)
-  const file = join(dir, 'house.mycraft')
-  try {
-    await testWaterMigration(browser)
-    await testWater(browser)
-    await testMouseButtons(browser, true)
-    await testMouseButtons(browser, false)
-    await testLegacyBackup(browser)
-    await testDelayedSave(browser)
-    await testConflict(browser)
-    await testDrag(browser)
-    await testTrackpad(browser, base)
-    await testPreferences(browser)
-    const p = await visit(await browser.newContext())
-    await p.click('#new')
-    await p.fill('#name', 'Test build')
-    await p.fill('#seed', 'Lake150')
-    await p.click('#start')
-    await p.waitForFunction(() => !!document.pointerLockElement)
-    await p.keyboard.press('e')
-    await p.keyboard.press('4')
-    await p.getByTitle('Daisy', { exact: true }).click()
-    assert.equal(await p.locator('#label').innerText(), 'Daisy')
-    await p.keyboard.press('Escape')
-    const [download] = await Promise.all([p.waitForEvent('download'), p.click('#export')])
-    await download.saveAs(file)
-  } finally {
-    await browser.close()
-  }
-  const exported = JSON.parse(await readFile(file, 'utf8'))
-  assert.equal(exported.seed, 'Lake150')
-  assert.equal(exported.bar[3], 19)
-  // The playtest house spans the chunk boundary at x = 0.
-  const source = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
-  context = await start()
-  let p = await visit(context)
+async function testPreviewCopy(browser) {
+  const ctx = await browser.newContext()
+  const p = await visit(ctx)
+  const old = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
+  old.edits = [
+    [1, 52, 8, 5],
+    [1, 51, 8, 239],
+    [1, 50, 8, 3],
+  ]
+  await installLegacy(p, old)
   await p.click('#worlds')
-  const upload = async (obj) =>
-    p.setInputFiles('#file', {
-      name: 'test.mycraft',
-      mimeType: 'application/json',
-      buffer: Buffer.from(JSON.stringify(obj)),
-    })
-  await upload({ ...source, version: 99 })
-  await p.getByText(/Cannot import/).waitFor()
-  await upload({ ...source, player: { ...source.player, x: 999999 } })
-  await p.getByText(/inside a block or outside/).waitFor()
-  assert.equal((await data(p)).length, 0)
-  for (let i = 1; i <= 2; i++) {
-    await upload(source)
-    await p
-      .locator('.world')
-      .nth(i - 1)
-      .waitFor()
-  }
-  await context.close()
-  context = await start()
-  p = await visit(context)
-  await p.click('#worlds')
-  await p.waitForSelector('.world')
-  const saves = await data(p)
-  assert.equal(new Set(saves.map((s) => s.id)).size, 2)
-  for (const s of saves) assert.deepEqual(s.edits.sort(), source.edits.slice().sort())
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await p.locator('.world button:last-child').first().click()
-  await p.getByText(/Seed link copied/).waitFor()
-  const link = await p.evaluate(() => navigator.clipboard.readText())
-  assert.equal(link, base + '?seed=Lake150')
-  await p.goto(link)
-  await p.click('#start')
+  await p.click('.world button.primary')
+  await p.waitForSelector('#hotbar')
   await p.keyboard.press('Escape')
   await p.click('#quit')
   await p.waitForSelector('#new')
-  const pristine = (await data(p)).find((s) => s.name === 'My World')
-  assert.equal(pristine.seed, source.seed)
-  assert.deepEqual(pristine.edits, [])
-  const spaced = ' Lake150 + & 🌲 '
-  await p.click('#worlds')
-  await upload({ ...source, seed: spaced, player: { ...source.player, y: 75 } })
-  await p.locator('.world').nth(3).waitFor()
-  await p.locator('.world button:last-child').first().click()
-  await p.getByText(/Seed link copied/).waitFor()
-  const spacedLink = await p.evaluate(() => navigator.clipboard.readText())
-  assert.equal(new URL(spacedLink).searchParams.get('seed'), spaced)
-  await p.goto(spacedLink)
-  await p.fill('#name', 'Round trip')
-  await p.click('#start')
-  await p.keyboard.press('Escape')
-  await p.click('#quit')
-  await p.waitForSelector('#new')
-  assert.equal((await data(p)).find((s) => s.name === 'Round trip').seed, spaced)
-  assert.deepEqual(errors, [])
-  console.log(
-    'Browser checks passed: inventory, export, invalid file, duplicate import, restart, seed link.',
-  )
-} finally {
-  await context?.close()
-  await rm(dir, { recursive: true, force: true })
+  const copies = await data(p)
+  assert.equal(copies.length, 2)
+  assert.deepEqual(copies.find((s) => s.id === old.id).edits, old.edits)
+  const copy = copies.find((s) => s.id !== old.id)
+  assert.equal(copy.version, 2)
+  assert.ok(copy.channels.length)
+  parseSave(JSON.stringify(copy))
+  await ctx.close()
+  console.log('Preview migration preserved the original and created a playable v2 copy.')
 }
+async function run() {
+  let context
+  try {
+    const browser = await chromium.launch(options)
+    const file = join(dir, 'house.mycraft')
+    try {
+      await testWaterMigration(browser)
+      await testWater(browser)
+      await testDelayedSave(browser)
+      await testConflict(browser)
+      await testPreviewCopy(browser)
+      if (waterOnly) {
+        assert.deepEqual(errors, [])
+        return
+      }
+      await testMouseButtons(browser, true)
+      await testMouseButtons(browser, false)
+      await testLegacyBackup(browser)
+      await testDrag(browser)
+      await testTrackpad(browser, base)
+      await testPreferences(browser)
+      const p = await visit(await browser.newContext())
+      await p.click('#new')
+      await p.fill('#name', 'Test build')
+      await p.fill('#seed', 'Lake150')
+      await p.click('#start')
+      await aim(p)
+      await p.keyboard.press('e')
+      await p.keyboard.press('4')
+      await p.getByTitle('Daisy', { exact: true }).click()
+      assert.equal(await p.locator('#label').innerText(), 'Daisy')
+      await p.keyboard.press('Escape')
+      const [download] = await Promise.all([p.waitForEvent('download'), p.click('#export')])
+      await download.saveAs(file)
+    } finally {
+      await browser.close()
+    }
+    const exported = JSON.parse(await readFile(file, 'utf8'))
+    assert.equal(exported.seed, 'Lake150')
+    assert.equal(exported.bar[3], 19)
+    // The playtest house spans the chunk boundary at x = 0.
+    const source = JSON.parse(await readFile('docs/playtest/lodge.mycraft', 'utf8'))
+    context = await start()
+    let p = await visit(context)
+    await p.click('#worlds')
+    const upload = async (obj) =>
+      p.setInputFiles('#file', {
+        name: 'test.mycraft',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(obj)),
+      })
+    await upload({ ...source, version: 99 })
+    await p.getByText(/Cannot import/).waitFor()
+    await upload({ ...source, player: { ...source.player, x: 999999 } })
+    await p.getByText(/inside a block or outside/).waitFor()
+    assert.equal((await data(p)).length, 0)
+    for (let i = 1; i <= 2; i++) {
+      await upload(source)
+      await p
+        .locator('.world')
+        .nth(i - 1)
+        .waitFor()
+    }
+    await context.close()
+    context = await start()
+    p = await visit(context)
+    await p.click('#worlds')
+    await p.waitForSelector('.world')
+    const saves = await data(p)
+    assert.equal(new Set(saves.map((s) => s.id)).size, 2)
+    for (const s of saves) assert.deepEqual(s.edits.sort(), source.edits.slice().sort())
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await p.locator('.world button:last-child').first().click()
+    await p.getByText(/Seed link copied/).waitFor()
+    const link = await p.evaluate(() => navigator.clipboard.readText())
+    assert.equal(link, base + '?seed=Lake150')
+    await p.goto(link)
+    await p.click('#start')
+    await p.keyboard.press('Escape')
+    await p.click('#quit')
+    await p.waitForSelector('#new')
+    const pristine = (await data(p)).find((s) => s.name === 'My World')
+    assert.equal(pristine.seed, source.seed)
+    assert.deepEqual(pristine.edits, [])
+    const spaced = ' Lake150 + & 🌲 '
+    await p.click('#worlds')
+    await upload({ ...source, seed: spaced, player: { ...source.player, y: 75 } })
+    await p.locator('.world').nth(3).waitFor()
+    await p.locator('.world button:last-child').first().click()
+    await p.getByText(/Seed link copied/).waitFor()
+    const spacedLink = await p.evaluate(() => navigator.clipboard.readText())
+    assert.equal(new URL(spacedLink).searchParams.get('seed'), spaced)
+    await p.goto(spacedLink)
+    await p.fill('#name', 'Round trip')
+    await p.click('#start')
+    await p.keyboard.press('Escape')
+    await p.click('#quit')
+    await p.waitForSelector('#new')
+    assert.equal((await data(p)).find((s) => s.name === 'Round trip').seed, spaced)
+    assert.deepEqual(errors, [])
+    console.log(
+      'Browser checks passed: inventory, export, invalid file, duplicate import, restart, seed link.',
+    )
+  } finally {
+    await context?.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+await run()

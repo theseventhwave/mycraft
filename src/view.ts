@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { atlas } from './art.ts'
 import { Changes, Terrain, chunk, HEIGHT, index, key, random, SIZE, type Edit } from './world.ts'
-import { Water, type Cell } from './water.ts'
+import { Water, type WaterState } from './water.ts'
 import { blocks, WATER, isWater } from './blocks.ts'
 import { mesh, MeshQueue, underwater } from './mesh.ts'
 import Worker from './generate.worker.ts?worker'
@@ -192,9 +192,9 @@ export class Landscape {
     readonly seed: string,
     readonly panorama = false,
     edits: Edit[] = [],
-    pendingWater: Cell[] = [],
+    state: WaterState = {},
   ) {
-    this.water = new Water(pendingWater)
+    this.water = new Water(state)
     this.terrain = new Terrain(seed, panorama)
     for (const e of edits) this.edits.record(e, true)
     this.worker.onmessage = ({ data }: { data: Job }) => {
@@ -237,7 +237,7 @@ export class Landscape {
     this.queue = []
     for (const [k, c] of this.chunks) {
       if (Math.hypot(c.object.position.x / SIZE - cx, c.object.position.z / SIZE - cz) > r + 1.5) {
-        this.water.unloaded(k, c.cells)
+        this.water.unloaded(k, c.cells, c.original)
         this.remove(k, c)
       }
     }
@@ -259,29 +259,35 @@ export class Landscape {
   }
   set(x: number, y: number, z: number, id: number) {
     if (y < 0 || y >= HEIGHT || !this.chunks.has(key(chunk(x), chunk(z)))) return false
+    const before = this.chunks.get(key(chunk(x), chunk(z)))!.cells[index(x & 15, y, z & 15)]
+    if (before === id) return true
     this.write([x, y, z, id], true)
-    this.water.changed(x, y, z, this.chunks.get(key(chunk(x), chunk(z)))!.cells)
+    this.water.changed(x, y, z, before, id)
     return true
   }
   updateWater(dt: number) {
     if (this.water.active) {
-      this.elapsed += dt
-      if (this.elapsed >= 0.1) {
-        this.elapsed -= 0.1
-        const updates = this.water.step(this.chunks, (cx, cz) =>
-          this.terrain.generate(cx, cz, this.edits.forChunk(cx, cz)),
+      if (!this.water.busy) this.elapsed += dt
+      if (this.water.busy || this.elapsed >= 0.1) {
+        if (!this.water.busy) this.elapsed -= 0.1
+        // Resume at the next frame rather than waiting another physics tick.
+        this.water.step(
+          this.chunks,
+          (cx, cz) => this.terrain.generateChunk(cx, cz, this.edits.forChunk(cx, cz)),
+          (edit, base) => this.write(edit, false, base),
+          4096,
+          performance.now() + 3,
         )
-        for (const edit of updates) this.write(edit)
       }
-    }
+    } else this.elapsed = 0
     // Many cells can change in one wave. Bound geometry work per frame.
     this.dirty.rebuild(this.rebuild)
   }
-  private write(edit: Edit, player = false) {
+  private write(edit: Edit, player = false, base?: number) {
     const [x, y, z, id] = edit
-    const owner = this.chunks.get(key(chunk(x), chunk(z)))!
-    owner.original ??= owner.cells.slice()
-    this.edits.write(edit, owner.original[index(x & 15, y, z & 15)])
+    const owner = this.chunks.get(key(chunk(x), chunk(z)))
+    if (owner) owner.original ??= owner.cells.slice()
+    this.edits.write(edit, base ?? owner!.original![index(x & 15, y, z & 15)])
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++)
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
         const k = key(i, j)
@@ -297,7 +303,7 @@ export class Landscape {
     const c = this.chunks.get(k)!
     const { x, z } = c.object.position
     this.remove(k, c)
-    this.install(x / SIZE, z / SIZE, c.cells, mesh(c.cells, c.original), c.original)
+    this.install(x / SIZE, z / SIZE, c.cells, mesh(c.cells), c.original)
   }
   remove(k: string, c: Chunk) {
     scene.remove(c.object)
@@ -312,6 +318,6 @@ export class Landscape {
   submerged() {
     const { x, y, z } = camera.position
     const region = this.chunks.get(key(chunk(x), chunk(z)))
-    return !!region && underwater(region.cells, x, y, z, region.original)
+    return !!region && underwater(region.cells, x, y, z)
   }
 }

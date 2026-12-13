@@ -2,7 +2,7 @@ import { chunk, key, type Changes, type Edit } from './world.ts'
 import type { Water, Cell } from './water.ts'
 import type { Save } from './save.ts'
 
-type Header = Omit<Save, 'edits' | 'water'>
+type Header = Omit<Save, 'edits' | 'water' | 'channels'>
 type Stored = Header & { revision: number }
 export class Conflict extends Error {}
 export class UpgradeBlocked extends Error {}
@@ -20,7 +20,7 @@ function partition<T extends Edit | Cell>(edits: T[]) {
 
 function writeChunks(
   tx: IDBTransaction,
-  storeName: 'chunks' | 'water',
+  storeName: 'chunks' | 'water' | 'channels',
   id: string,
   chunks: Map<string, Edit[]> | Map<string, Cell[]>,
 ) {
@@ -34,10 +34,12 @@ function writeChunks(
 let connection: Promise<IDBDatabase> | undefined
 function database() {
   return (connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('mycraft-v1', 3)
+    const req = indexedDB.open('mycraft-v1', 4)
     req.onupgradeneeded = ({ oldVersion }) => {
       const db = req.result
       if (oldVersion < 2) db.createObjectStore('chunks')
+      db.createObjectStore('channels')
+      if (oldVersion >= 3) return
       db.createObjectStore('water')
       if (!oldVersion) {
         db.createObjectStore('worlds', { keyPath: 'id' })
@@ -93,23 +95,30 @@ export async function list(): Promise<Stored[]> {
 }
 
 export async function load(id: string) {
-  const tx = (await database()).transaction(['worlds', 'chunks', 'water'])
+  const tx = (await database()).transaction(['worlds', 'chunks', 'water', 'channels'])
   const header = tx.objectStore('worlds').get(id)
   const range = IDBKeyRange.bound([id], [id, []])
   const chunks = tx.objectStore('chunks').getAll(range)
   const water = tx.objectStore('water').getAll(range)
+  const channels = tx.objectStore('channels').getAll(range)
   await complete(tx)
   const { revision, ...info } = header.result as Stored
-  const world: Save = { ...info, edits: chunks.result.flat(), water: water.result.flat() }
+  const world: Save = {
+    ...info,
+    edits: chunks.result.flat(),
+    water: water.result.flat(),
+    channels: channels.result.flat(),
+  }
   return { world, revision }
 }
 
 export async function insert(world: Save) {
-  const { edits, water, ...header } = world
-  const tx = (await database()).transaction(['worlds', 'chunks', 'water'], 'readwrite')
+  const { edits, water, channels, ...header } = world
+  const tx = (await database()).transaction(['worlds', 'chunks', 'water', 'channels'], 'readwrite')
   tx.objectStore('worlds').add({ ...header, revision: 1 })
   writeChunks(tx, 'chunks', world.id, partition(edits))
   if (water) writeChunks(tx, 'water', world.id, partition(water))
+  if (channels) writeChunks(tx, 'channels', world.id, partition(channels))
   await complete(tx)
 }
 
@@ -131,16 +140,18 @@ export class Writer {
     const db = await database()
     // The revision read can wait behind another tab. Freeze the mutable
     // header fields in the same turn as the chunk snapshot.
-    const { edits: _, water: _water, player, bar, ...info } = world
+    const { edits: _, water: _water, channels: _channels, player, bar, ...info } = world
+    const flow = water.pending()
     const header: Header = {
       ...info,
+      version: 2,
+      operations: flow.operations,
       player: { ...player },
       bar: [...bar],
       updated: Date.now(),
     }
     const pending = changes.pending()
-    const flow = water.pending()
-    const tx = db.transaction(['worlds', 'chunks', 'water'], 'readwrite')
+    const tx = db.transaction(['worlds', 'chunks', 'water', 'channels'], 'readwrite')
     const store = tx.objectStore('worlds')
     const previous = store.get(header.id)
     let stale = false
@@ -152,6 +163,7 @@ export class Writer {
       store.put({ ...header, revision: this.revision + 1 })
       writeChunks(tx, 'chunks', header.id, pending.chunks)
       writeChunks(tx, 'water', header.id, flow.chunks)
+      writeChunks(tx, 'channels', header.id, flow.channels)
     }
     await complete(tx)
     if (stale) throw new Conflict()

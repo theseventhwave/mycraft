@@ -42,13 +42,12 @@ export const AIR = 0,
   DAISY = 19,
   PINE = 20
 export const plant = (id: number) => id === POPPY || id === DAISY || id === WEED
-// Reserved cell IDs, never inventory items. FILLED is submerged flow
-// surrounded by lake water. FLOW is an unsupported falling column.
-// FLOW + 1 ... FLOW + REACH are successively weaker horizontal flows.
-export const FILLED = 239,
-  FLOW = 240,
+// Version 2 stores support in bit 3 and distance in the low three bits.
+// ID 239 belongs only to preview files and is migrated before play.
+export const FLOW = 240,
+  FILLED = 248,
   REACH = 7
-export const isFlow = (id: number) => id >= FILLED && id <= FLOW + REACH
+export const isFlow = (id: number) => id >= FLOW && id <= FILLED + REACH
 export const isWater = (id: number) => id === WATER || isFlow(id)
 export const solid = (id: number) => id !== AIR && !isWater(id) && !plant(id)
 export const opaque = (id: number) => solid(id) && id !== GLASS

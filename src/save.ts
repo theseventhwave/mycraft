@@ -1,5 +1,6 @@
 import { blocks, solid, isFlow } from './blocks.ts'
-import type { Cell } from './water.ts'
+import type { WaterState } from './water.ts'
+import { verifyWater } from './water-import.ts'
 import { blocked } from './player.ts'
 import { chunk, SIZE, HEIGHT, index, Terrain, type Edit } from './world.ts'
 export type Player = {
@@ -10,8 +11,8 @@ export type Player = {
   pitch: number
   flying: boolean
 }
-export type Save = {
-  version: 1
+export type Save = WaterState & {
+  version: 1 | 2
   id: string
   name: string
   seed: string
@@ -21,7 +22,6 @@ export type Save = {
   bar: number[]
   slot: number
   edits: Edit[]
-  water?: Cell[]
 }
 export function create(name: string, seed: string): Save {
   const t = new Terrain(seed)
@@ -61,13 +61,33 @@ export function shareable(seed: string) {
   return !/[\r\n]/.test(seed) && new URLSearchParams({ seed }).get('seed') === seed
 }
 
+// Browser saves can exceed the portable file size limit. Only migration of
+// preview flow needs a new world. Leave the original and its revision intact.
+export function previewCopy(world: Save): Save | undefined {
+  if (world.version !== 1 || !world.edits.some((e) => e[3] >= 239)) return
+  const copy = {
+    ...world,
+    id: crypto.randomUUID(),
+    updated: Date.now(),
+    name: world.name.slice(0, 33) + ' (copy)',
+  }
+  verifyWater(copy, Infinity)
+  return copy
+}
+
 export function parseSave(json: string): Save {
   function check(ok: boolean) {
     if (!ok) throw Error('Invalid or unsupported world file.')
   }
   check(json.length <= limit)
   const s: Save = JSON.parse(json)
-  check(s && s.version === 1 && label(s.seed, 64) && label(s.name, 40) && between(s.time, 0, 1))
+  check(
+    s &&
+      (s.version === 1 || s.version === 2) &&
+      label(s.seed, 64) &&
+      label(s.name, 40) &&
+      between(s.time, 0, 1),
+  )
   check(
     Array.isArray(s.bar) &&
       s.bar.length === 9 &&
@@ -94,9 +114,35 @@ export function parseSave(json: string): Save {
   if (s.water !== undefined)
     check(Array.isArray(s.water) && s.water.every((c) => validCell(c) && c.length === 3))
   check(Array.isArray(s.edits))
+  const material = (id: number) => id === 0 || block(id)
   for (const e of s.edits) {
-    check(validCell(e) && e.length === 4 && (e[3] === 0 || block(e[3]) || isFlow(e[3])))
+    check(
+      validCell(e) &&
+        e.length === 4 &&
+        (material(e[3]) || (s.version === 1 ? e[3] >= 239 && e[3] <= 247 : isFlow(e[3]))),
+    )
   }
+  if (s.version === 2) {
+    check(
+      Array.isArray(s.channels) &&
+        s.channels.every((e) => validCell(e) && e.length === 4 && between(e[3], 1, 2 ** 25 - 1)),
+    )
+    check(
+      Array.isArray(s.operations) &&
+        s.operations.every(
+          (e) =>
+            validCell(e) &&
+            e.length === 5 &&
+            (material(e[3]) || isFlow(e[3])) &&
+            material(e[4]) &&
+            e[3] !== e[4],
+        ),
+    )
+  } else {
+    delete s.channels
+    delete s.operations
+  }
+  verifyWater(s)
   // The padded chunk covers the entire body even at a corner. Apply edits
   // first so a player can also be standing inside an excavated tunnel.
   const cx = chunk(p.x),
@@ -109,7 +155,9 @@ export function parseSave(json: string): Save {
     throw new InvalidImport('Player is inside a block or outside the playable world.')
   const { x, y, z, yaw, pitch, flying } = p
   return {
-    version: 1,
+    version: s.version,
+    channels: s.channels,
+    operations: s.operations,
     id: crypto.randomUUID(),
     updated: Date.now(),
     name: s.name.slice(0, 33) + ' (copy)',

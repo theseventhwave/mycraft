@@ -1,12 +1,12 @@
-# Dynamic water · Executable reference model
+# Dynamic water · Reference model and game implementation
 
 [Issue #8](https://github.com/theseventhwave/mycraft/issues/8) · [Dry run 3](https://github.com/theseventhwave/mycraft/blob/a4b6933924e46d871d852eb4827b0986b0674d21/docs/water-design.md) · [Review](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7670841800) · [Game baseline](https://github.com/theseventhwave/mycraft/tree/5fb9138) · [PR #18](https://github.com/theseventhwave/mycraft/pull/18)
 
-**Review scope.** The rules now run in Node on finite maps. The game, renderer, scheduler and save files are unchanged. The [round 4 failures](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7668705301) remain open in the game. The reference gives a future implementation a precise result to match.
+**Review scope.** The game now implements the [reviewed reference](https://github.com/theseventhwave/mycraft/blob/9c17485/docs/water-design.md). The reference remains independent under `tests/reference`. Both [round 4 pool failures](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7668705301) have regression tests in the game. See [game integration](#game-integration) for differences in storage, scheduling and migration.
 
-## Two gameplay decisions to review
+## Gameplay decisions
 
-**Water can spill over a full basin.** Open the gate at (0, 27, 15) in [Waterworks](playtest/waterworks.mycraft). The current branch at 5fb9138 settled with 29 derived cells in a manual Node comparison. The reference reaches **379**. The bottom fills, carries the next layer and lets water escape over the rim. Closing the gate drains all the flow and preserves the original blocks and plants. The [scenario test](../tests/reference-scenarios.test.ts) checks the new count after a mid-flow reload and verifies the sample contains the runoff. If the demo should stay inside its pool, try raising its walls before changing the general rule.
+**Water can spill over a full basin.** Open the gate at (0, 27, 15) in [Waterworks](playtest/waterworks.mycraft). The earlier game at 5fb9138 settled with 29 derived cells in a manual Node comparison. The reference and game both reach **379**. The bottom fills, carries the next layer and lets water escape over the rim. Closing the gate drains all the flow and preserves the original blocks and plants. The [scenario test](../tests/reference-scenarios.test.ts) checks the new count after a mid-flow reload and verifies the sample contains the runoff.
 
 **Connected pools share leaks.** A tunnel joins the two rooms at that height even under a roof. Breaching one room can disable an upper outlet in the other, even with separate taps. Blocking the passage with stone restores independence. This is the cost of dropping the special pipe rule. Players can see where to put a dam, and changing the shape of a dry far end cannot drain a pool by reclassifying the passage.
 
@@ -30,7 +30,7 @@ The [main calculation](../tests/reference/model.ts) sends water outward and enum
 
 ## Supply and support
 
-Each position holds air, a plant, stone or a permanent source. Derived water lives separately. The finite box contains at most 250,000 cells. Only y = 0 has an implicit floor. Valid coordinates are −1,000,000…1,000,000 on x and z and 0…79 on y. Horizontal exits at the world limit or the edge of a test box defeat containment and have no destination, owner or pending work. A missing in-world chunk in the future game will require a read before deciding.
+Each position holds air, a plant, stone or a permanent source. Derived water lives separately. The reference test box contains at most 250,000 cells. Only y = 0 has an implicit floor. Valid coordinates are −1,000,000…1,000,000 on x and z and 0…79 on y. Horizontal exits at the world limit or the edge of a test box defeat containment and have no destination, owner or pending work. The game reads missing in-world chunks before deciding.
 
 A source has five permission bits in order +x, −x, +z, −z, down. Existing dormant sources start closed. Replaying the same source leaves its permissions and any staged wave intact. Removing it and placing a new source opens all five faces. Digging out derived water still clears it even though the underlying material stays air. Digging out stone or a source opens only adjacent source faces pointing into the cut. A wall blocks a permitted flow. Removing a tap discards its mask. Rechecking air, changing a nearby solid, receiving another stream or reloading never grants permission.
 
@@ -67,7 +67,7 @@ For fixed inputs every fact grows. Each cell can gain reach at most eight times 
 
 ## Committed waves
 
-Wet endpoints alone cannot tell us whether a transfer has happened. Keep the greatest remaining reach **actually delivered along each directed edge**, initially −1. Zero is a real arrival. Even two wet neighbours may still have a better transfer pending. This dense ledger is a specification for testing. A shipping implementation will need a compact representation with equivalent behavior.
+Wet endpoints alone cannot tell us whether a transfer has happened. Keep the greatest remaining reach **actually delivered along each directed edge**, initially −1. Zero is a real arrival. Even two wet neighbours may still have a better transfer pending. This dense ledger is a specification for testing. The game packs the same information into sparse records.
 
 ```text
 edit:
@@ -86,7 +86,7 @@ wave:
     otherwise publish deliveries, water and washed plants together
 ```
 
-Replacing flow with a new spring keeps valid outgoing deliveries. A stronger offer from the new spring waits for a wave. A paused donor can lose invalid evidence and gain support, but cannot make a new departure. The work slice can interrupt proposal collection or pause before publication. The complete solve itself runs synchronously. A successful wave strictly increases at least one delivery. With fixed geometry and every owner active, an empty frontier means all legal offers have been delivered.
+Replacing flow with a new spring keeps valid outgoing deliveries. A stronger offer from the new spring waits for a wave. A paused donor can lose invalid evidence and gain support, but cannot make a new departure. The work slice can interrupt proposal collection or pause before publication. In the reference the complete solve runs synchronously. A successful wave strictly increases at least one delivery. With fixed geometry and every owner active, an empty frontier means all legal offers have been delivered.
 
 At x = 15 the west arrival and the flower at 16 commit together, even with the east owner paused. Removing the tap before publication preserves the flower. Removing it afterwards leaves air when water drains. The second flower at 17 survives until the owner of 16 actually sends water onward. Compare irreversible plant effects at equal committed departures and player edits.
 
@@ -96,12 +96,27 @@ The test-only JSON format `water-fixture-2` stores bounds, materials, source mas
 
 Flow byte zero means no derived water in this plane. Encode derived cells as `240 + (7 - remaining) + (supported ? 8 : 0)`. The sixteen values distinguish distance and support. At the seam between x = 15 and 16, a sealed trough saves 251 and 252. An open trough saves 243 and 244. Averaging the two saved surface heights before a fresh solve gives 0.88 and 0.63 respectively, on opposite sides of eye height 0.80. A support change alone therefore matters to a future mesh, fog query and save. Stored support never seeds a fresh proof.
 
-Restore validates bounds, masks and vectors, then recalculates the committed state. It rejects a mismatch in water, pending transfers, unsupported deliveries or submerged plants. A partial checkpoint establishes consistency with the stated limits. It cannot prove a unique player history. A future external importer must verify even an apparently idle world before exposing its surfaces. A trusted local checkpoint may use cached surfaces only when its revision is known to be complete.
+Restore validates bounds, masks and vectors, then recalculates the committed state. It rejects a mismatch in water, pending transfers, unsupported deliveries or submerged plants. A partial checkpoint establishes consistency with the stated limits. It cannot prove a unique player history. The game verifies portable imports even when the world appears idle. A trusted local checkpoint may use cached surfaces only when its revision is known to be complete.
 
-## Before integrating with the game
+## Game integration
 
-- Review the gameplay choices above. Preserve separate tests for the current save formats. The proposed bytes require a new portable version. Preview IDs 239…247 cannot recover every distance, support bit and dormant permission. Preserve originals and agree a migration policy before changing [save handling](../src/save.ts).
-- Compare any incremental implementation against these fixtures. Keep dependencies through cache eviction and chunk reload. Budget actual neighbour visits and elapsed time, including the solve. Test the 200-block spillway, the 64-chunk cache and isolation from distant paused work.
-- Commit offscreen arrivals, plant overrides, border invalidations and restart work together. Test stale workers and concurrent [IndexedDB saves](../src/storage.ts). Verify the first cold mesh and fog sample, the two-mesh frame budget and input latency in the browser. None of these follows from the in-memory tests.
+[Water](../src/water.ts) freezes the set of loaded chunks at the start of each wave. The [solver](../src/water-solve.ts) replays outstanding player edits in order and rechecks connected wet cells against their existing deliveries. A dry neighbour immediately disproves containment. The solver can stop there without exploring a huge empty area. It follows source stacks vertically and checks adjacent flow without walking sideways through an entire generated lake.
+
+After a 100 ms interval the game starts one wave. It resumes unfinished work each frame, yielding after 4,096 steps or roughly 3 ms, checking the clock every 32 steps. The final publication runs synchronously so a save cannot capture half a wave. Terrain generation and a large publication can exceed the time target. Mesh rebuilding still has a separate two-chunk limit per frame. Player edits invalidate staged work. The next wave sees the edits even after a save and reload.
+
+The [game world](../src/view.ts) reads unloaded terrain through a 64-chunk cache. Arrivals update the destination's edits, including washed plants, invalidate obsolete worker jobs and update loaded chunk borders. A donor in a paused chunk cannot forward an arrival until a later wave with that chunk loaded.
+
+### Game saves
+
+- Version 2 stores the visible flow bytes as block edits. Each nonzero `channels` record has a position and a packed integer. The low five bits hold the source permissions. The next five four-bit fields hold delivered reach plus one in the same direction order. Zero means no transfer. The game retains these records after settling.
+- `water` lists donors to revisit. Legacy queue entries can request harmless extra checks and grant no permissions. `operations` records each player edit as position, before and after. These edits are already visible. The solver reverses them to recover the last committed inputs and then replays them in order.
+- [IndexedDB](../src/storage.ts) version 4 commits the header, dirty edits, pending donors and channels together after checking the world's revision. [Portable import](../src/water-import.ts) rechecks supply, surfaces and transfers before play. File limits are 16 MiB and 4,096 terrain chunk generations for water verification, including cache misses on revisits.
+- Ordinary version 1 builds keep existing sources dormant. Preview files used IDs 239–247 without enough information to recover every permission. Migration can infer permission only into existing flow and drops flow without a surviving supply. Local preview worlds with flow open as separate copies. The original stays available for export.
+
+### Checking the integration
+
+Run `npm test`. The [comparison test](../tests/water-comparison.test.ts) checks the game against the reference after each wave in 1,024 seeded maps, including edits, pauses, reloads and different work budgets. [Game tests](../tests/water.test.ts) cover the two built pools, cold mesh and fog, the 200-block spillway, a breach across 65 chunks with cache eviction and an interrupted publication. The reference tests above still run separately.
+
+With a production preview running as described in the [README](../README.md#verify-a-release), run `CHROME_CHANNEL=chrome node tests/browser.mjs --water` to exercise Waterworks, migration and competing saves without pointer capture. Run `CHROME_CHANNEL=chrome node tests/autosave.mjs` to check that a local edit leaves 250,000 distant pending updates alone.
 
 Please post review findings on [issue #8](https://github.com/theseventhwave/mycraft/issues/8) with the smallest map, edit sequence, expected result and first differing wave.

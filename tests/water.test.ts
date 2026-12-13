@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Water, type Cell } from '../src/water.ts'
+import { Water, type Cell, type WaterState } from '../src/water.ts'
 import {
   AIR,
   FILLED,
@@ -35,7 +35,7 @@ class Rig {
   terrain = new Terrain('Lake150')
   edits = new Changes()
   water: Water
-  constructor(edits: Edit[] = [], pending?: Cell[]) {
+  constructor(edits: Edit[] = [], pending?: WaterState) {
     this.water = new Water(pending)
     for (const edit of edits) this.edits.record(edit, true)
     for (const x of [-1, 0]) for (const z of [0, 1]) this.load(x, z)
@@ -47,10 +47,10 @@ class Rig {
   get(x: number, y: number, z: number) {
     return this.chunks.get(key(chunk(x), chunk(z)))!.cells[index(x & 15, y, z & 15)]
   }
-  write([x, y, z, id]: Edit) {
-    const owner = this.chunks.get(key(chunk(x), chunk(z)))!
-    owner.original ??= owner.cells.slice()
-    this.edits.write([x, y, z, id], owner.original[index(x & 15, y, z & 15)])
+  write([x, y, z, id]: Edit, base?: number) {
+    const owner = this.chunks.get(key(chunk(x), chunk(z)))
+    if (owner) owner.original ??= owner.cells.slice()
+    this.edits.write([x, y, z, id], base ?? owner!.original![index(x & 15, y, z & 15)])
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++)
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
         const c = this.chunks.get(key(i, j))
@@ -61,15 +61,17 @@ class Rig {
       }
   }
   set(x: number, y: number, z: number, id: number) {
+    const before = this.get(x, y, z)
     this.write([x, y, z, id])
-    this.water.changed(x, y, z, this.chunks.get(key(chunk(x), chunk(z)))!.cells)
+    this.water.changed(x, y, z, before, id)
   }
-  tick() {
-    const writes = this.water.step(this.chunks, (cx, cz) =>
-      this.terrain.generate(cx, cz, this.edits.forChunk(cx, cz)),
-    )
-    for (const edit of writes) this.write(edit)
-    return writes.length
+  tick(limit = Infinity) {
+    return this.water.step(
+      this.chunks,
+      (cx, cz) => this.terrain.generateChunk(cx, cz, this.edits.forChunk(cx, cz)),
+      (edit, base) => this.write(edit, base),
+      limit,
+    ).length
   }
   settle(limit = 200) {
     let n = 0
@@ -84,10 +86,11 @@ class Rig {
       JSON.stringify({
         ...create('Water', 'Lake150'),
         edits: this.edits.snapshot(),
-        water: this.water.snapshot(),
+        version: 2,
+        ...this.water.checkpoint(),
       }),
     )
-    return new Rig(save.edits, save.water)
+    return new Rig(save.edits, save)
   }
 }
 
@@ -100,7 +103,7 @@ test('a hole in a natural lake refills level, without waking the whole lake', ()
   assert.equal(r.tick(), 1)
   assert.ok(isFlow(r.get(-5, 21, 8)))
   assert.deepEqual(surface(), before)
-  assert.equal(r.settle(), 1)
+  assert.equal(r.settle(), 0)
   assert.equal(r.edits.snapshot().length, 1)
   assert.deepEqual(r.water.snapshot(), [])
   assert.equal(r.tick(), 0)
@@ -121,7 +124,7 @@ test('refilled underwater cells support a later lake surface repair', () => {
   const loaded = r.reload()
   loaded.set(-5, 21, 8, AIR)
   loaded.settle()
-  assert.equal(loaded.get(-5, 21, 8), FLOW + 1)
+  assert.equal(loaded.get(-5, 21, 8), FILLED + 1)
   assert.deepEqual(loaded.water.snapshot(), [])
 })
 
@@ -144,7 +147,7 @@ test('a seven-block stream crosses zero, respects dams and drains from either en
   assert.equal(r.get(0, 50, 16), STONE)
   r.set(0, 50, 15, STONE)
   r.settle()
-  assert.equal(r.get(-1, 50, 15), FLOW + 2)
+  assert.equal(r.get(-1, 50, 15), FILLED + 2)
   assert.equal(r.get(1, 50, 15), AIR)
   r.set(0, 50, 15, AIR)
   r.settle()
@@ -206,7 +209,7 @@ test('digging below a stream diverts it downwards, restoring support redirects i
 
 test('legacy builds stay dry on load, and save validation keeps flow out of the inventory', () => {
   const s = parseSave(readFileSync('docs/playtest/lodge.mycraft', 'utf8'))
-  const r = new Rig(s.edits, s.water)
+  const r = new Rig(s.edits, s)
   assert.equal(r.settle(), 0)
   assert.deepEqual(r.edits.snapshot(), s.edits)
   assert.equal(solid(FLOW + 2), false)
@@ -230,19 +233,27 @@ test('a large lake has bounded work, then no scheduled updates', () => {
   for (let x = -24; x < 24; x += 2)
     for (let z = -24; z < 24; z += 2) {
       chunks.get(key(chunk(x), chunk(z)))!.cells[index(x & 15, 21, z & 15)] = AIR
-      water.changed(x, 21, z)
+      water.changed(x, 21, z, WATER, AIR)
     }
   let ticks = 0,
     count = 0
   while (water.active) {
     assert.ok(++ticks < 100)
-    const writes = water.step(chunks, () => assert.fail('Unexpected remote read'))
-    assert.ok(writes.length <= 192)
+    const writes = water.step(
+      chunks,
+      () => assert.fail('Unexpected remote read'),
+      () => {},
+      4096,
+    )
+    // Preparation is bounded. The complete wave publishes in one turn.
+    if (water.busy) assert.equal(writes.length, 0)
+    else assert.equal(writes.length, 576)
     for (const [x, y, z, id] of writes) {
       chunks.get(key(chunk(x), chunk(z)))!.cells[index(x & 15, y, z & 15)] = id
       count++
     }
   }
+  assert.ok(ticks > 1)
   assert.equal(count, 576)
   assert.deepEqual(water.snapshot(), [])
 })
@@ -262,8 +273,8 @@ test('digging out a sand bank opens a trench from the lake, replacing it drains 
   assert.equal(r.get(6, 21, 11), FLOW + REACH)
   assert.equal(r.get(7, 21, 11), AIR)
   const bank = r.chunks.get('0,0')!
-  assert.equal(underwater(bank.cells, 6.5, 21.6, 11.5, bank.original), false)
-  assert.equal(underwater(bank.cells, 6.5, 21.2, 11.5, bank.original), true)
+  assert.equal(underwater(bank.cells, 6.5, 21.6, 11.5), false)
+  assert.equal(underwater(bank.cells, 6.5, 21.2, 11.5), true)
   r.set(0, 21, 11, STONE)
   r.settle()
   assert.equal(r.get(-1, 21, 11), WATER)
@@ -299,17 +310,20 @@ test('250,000 distant pending cells cost no local ticks or idle save writes', ()
     24,
     500 + Math.floor(i / 500),
   ])
-  const r = new Rig([], remote)
+  const r = new Rig([], { water: remote })
   assert.equal(r.water.active, false)
   assert.equal(r.water.pending().chunks.size, 0)
   r.set(-5, 21, 8, AIR)
   const saving = r.water.pending()
-  assert.deepEqual([...saving.chunks.keys()], ['-1,0'])
-  assert.equal(r.settle(), 2)
-  assert.equal(r.get(-5, 21, 8), FLOW + 1)
+  assert.deepEqual(saving.operations, [[-5, 21, 8, WATER, AIR]])
+  assert.equal(saving.chunks.size, 0)
+  assert.equal(r.settle(), 1)
+  assert.equal(r.get(-5, 21, 8), FILLED + 1)
   saving.committed()
   const drained = r.water.pending()
-  assert.deepEqual([...drained.chunks], [['-1,0', []]])
+  assert.deepEqual([...drained.channels.keys()], ['-1,0'])
+  assert.deepEqual(drained.operations, [])
+  assert.equal(drained.chunks.size, 0)
   drained.committed()
   assert.equal(r.water.pending().chunks.size, 0)
   assert.equal(r.water.snapshot().length, remote.length)
@@ -365,7 +379,7 @@ test('a one-tick mountain source cannot flood after removal or wash away plants'
   r.set(-28, 59, -74, AIR)
   assert.equal(r.tick(), 4)
   assert.deepEqual(r.edits.snapshot(), [])
-  assert.equal(r.settle(), 1)
+  assert.equal(r.settle(), 0)
   assert.deepEqual(r.water.snapshot(), [])
 })
 
@@ -382,7 +396,7 @@ function closeGate() {
   return r
 }
 
-test('a closed gate protects the poppy across reload, delayed chunks and the tick cutoff', () => {
+test('a closed gate protects the poppy across reload and delayed chunks', () => {
   const live = closeGate()
   const restored = live.reload()
   const delayed = live.reload()
@@ -390,37 +404,78 @@ test('a closed gate protects the poppy across reload, delayed chunks and the tic
   delayed.chunks.delete('0,0')
   delayed.tick()
   delayed.load(0, 0)
-  // Deliberately separate the draining donor and plant by more than one
-  // budget, then reverse their order. Neither may depend on update order.
-  const pending = live.water.snapshot()
-  const filler: Cell[] = Array.from({ length: 260 }, (_, i) => [
-    3 + (i % 10),
-    60 + Math.floor(i / 140),
-    Math.floor(i / 10) % 14,
-  ])
-  const first = pending.filter(([x]) => x < 0)
-  const last = pending.filter(([x]) => x >= 0)
-  const ordered = [...first, ...filler, ...last]
-  const saved = live.edits.snapshot()
-  const donorFirst = new Rig(saved, ordered)
-  const plantFirst = new Rig(saved, ordered.slice().reverse())
-  // Reload activates whole chunks. Move the donor's chunk behind the
-  // plant's chunk to force the opposite order across the tick boundary.
-  plantFirst.water.unloaded('-1,0')
-  plantFirst.water.loaded(-1, 0)
-  donorFirst.tick()
-  plantFirst.tick()
-  assert.equal(donorFirst.get(-1, 50, 15), AIR)
-  assert.ok(donorFirst.water.snapshot().some(([x, y, z]) => x === 0 && y === 50 && z === 15))
-  assert.equal(plantFirst.get(-1, 50, 15), FLOW + 2)
-  assert.equal(plantFirst.get(0, 50, 15), POPPY)
-  assert.ok(!plantFirst.water.snapshot().some(([x, y, z]) => x === 0 && y === 50 && z === 15))
-  live.settle()
-  assert.equal(live.get(0, 50, 15), POPPY)
-  for (const r of [restored, delayed, donorFirst, plantFirst]) {
+  for (const r of [live, restored, delayed]) {
     r.settle()
+    assert.equal(r.get(-1, 50, 15), AIR)
+    assert.equal(r.get(0, 50, 15), POPPY)
     assert.deepEqual(r.edits.snapshot().sort(), live.edits.snapshot().sort())
     assert.deepEqual(r.water.snapshot(), [])
+  }
+})
+
+test('closing a gate one yield before wave three commits preserves the flower across reload', () => {
+  function prepare() {
+    const r = trench()
+    r.write([-3, 50, 15, WATER])
+    r.write([-2, 50, 15, STONE])
+    r.write([0, 50, 15, POPPY])
+    r.set(-2, 50, 15, AIR)
+    // 192 unrelated falling streams keep wave three busy across slices.
+    for (let x = -16; x < 0; x++) for (let z = 0; z < 12; z++) r.set(x, 79, z, WATER)
+    r.tick()
+    r.tick()
+    assert.equal(r.get(-1, 50, 15), FLOW + 2)
+    assert.equal(r.get(0, 50, 15), POPPY)
+    r.water.unloaded('0,0')
+    r.chunks.delete('0,0')
+    return r
+  }
+  const control = prepare()
+  let yields = 0
+  while (!control.tick(1)) assert.ok(++yields < 50000 && control.water.busy)
+  assert.ok(yields > 192)
+  control.load(0, 0)
+  assert.equal(control.get(0, 50, 15), FLOW + 3)
+
+  for (const limit of [191, 192, 193, yields]) {
+    const r = prepare()
+    assert.equal(r.tick(limit), 0)
+    assert.ok(r.water.busy)
+    r.set(-2, 50, 15, STONE)
+    const copy = r.reload()
+    copy.tick()
+    assert.equal(copy.get(-1, 50, 15), AIR)
+    assert.equal(copy.get(0, 50, 15), POPPY)
+    assert.equal(copy.get(-1, 76, 0), FLOW)
+  }
+})
+
+test('an interrupted publication neither washes a poppy nor loses a sibling across a seam', () => {
+  for (const cancel of [true, false]) {
+    const r = trench()
+    r.write([0, 50, 15, POPPY])
+    r.write([1, 50, 15, POPPY])
+    r.set(-1, 50, 15, WATER)
+    r.water.unloaded('0,0')
+    r.chunks.delete('0,0')
+    const before = r.water.checkpoint()
+    assert.equal(r.tick(1), 0)
+    assert.ok(r.water.busy)
+    assert.deepEqual(r.water.checkpoint(), before)
+    if (!cancel) {
+      assert.equal(r.tick(), 2)
+      assert.equal(r.get(-2, 50, 15), FLOW + 1)
+      assert.equal(r.chunks.get('-1,0')!.cells[index(16, 50, 15)], FLOW + 1)
+    }
+    r.set(-1, 50, 15, AIR)
+    const copy = r.reload()
+    for (const run of [r, copy]) {
+      run.settle()
+      run.load(0, 0)
+      run.settle()
+      assert.equal(run.get(0, 50, 15), cancel ? POPPY : AIR)
+      assert.equal(run.get(1, 50, 15), POPPY)
+    }
   }
 })
 
@@ -518,23 +573,18 @@ test('losing a bed stops spreading from the whole stack, even across a reload', 
   assert.equal(copy.get(1, 51, 15), FLOW + 1)
 })
 
-test('an offscreen stream must be traced past the padded border to its actual source', () => {
-  for (const open of [false, true]) {
+test('an offscreen gate retracts invalid deliveries but new departures wait for the owner', () => {
+  for (const reopen of [false, true]) {
     const r = closeGate()
-    if (open) r.set(-2, 50, 15, FLOW + 1)
+    if (reopen) r.set(-2, 50, 15, AIR)
     r.water.unloaded('-1,0')
     r.chunks.delete('-1,0')
-    const frozen = r.water.snapshot().filter(([x, , z]) => x < 0 && z < 16)
-    assert.ok(frozen.length > 0)
     r.settle()
-    assert.equal(r.get(0, 50, 15), open ? FLOW + 3 : POPPY)
-    assert.deepEqual(
-      r.water.snapshot().filter(([x, , z]) => x < 0 && z < 16),
-      frozen,
-    )
+    assert.equal(r.get(0, 50, 15), POPPY)
+    assert.equal(r.water.snapshot().length > 0, reopen)
     r.load(-1, 0)
     r.settle()
-    assert.equal(r.get(0, 50, 15), open ? FLOW + 3 : POPPY)
+    assert.equal(r.get(0, 50, 15), reopen ? FLOW + 3 : POPPY)
   }
 })
 
@@ -587,7 +637,7 @@ test('excavated lake beds support repairs after saving and reloading', () => {
   const copy = r.reload()
   copy.set(-5, 21, 10, AIR)
   copy.settle()
-  assert.equal(copy.get(-5, 21, 10), FLOW + 1)
+  assert.equal(copy.get(-5, 21, 10), FILLED + 1)
   assert.equal(copy.get(-5, 18, 10), FILLED)
   assert.deepEqual(copy.water.snapshot(), [])
 })
@@ -601,10 +651,10 @@ test('a repaired one-block-deep lake keeps its surface and fog level over sand',
       r.settle()
     }
   for (const world of [r, r.reload()]) {
-    const { cells, original } = world.chunks.get('-1,1')!
-    assert.equal(underwater(cells, -10, 21.8, 18, original), true)
-    assert.equal(underwater(cells, -10, 21.89, 18, original), false)
-    assert.deepEqual(mesh(cells, original).pos, before)
+    const { cells } = world.chunks.get('-1,1')!
+    assert.equal(underwater(cells, -10, 21.8, 18), true)
+    assert.equal(underwater(cells, -10, 21.89, 18), false)
+    assert.deepEqual(mesh(cells).pos, before)
   }
 })
 
@@ -618,8 +668,8 @@ test('a large patch refills after removing both the underwater layer and the sur
   const copy = lake.reload()
   for (let x = -7; x <= -4; x++) for (let z = 6; z <= 9; z++) copy.set(x, 21, z, AIR)
   copy.settle()
-  const { cells, original } = copy.chunks.get('-1,0')!
-  assert.deepEqual(mesh(cells, original).pos, surface)
+  const { cells } = copy.chunks.get('-1,0')!
+  assert.deepEqual(mesh(cells).pos, surface)
   assert.deepEqual(copy.water.snapshot(), [])
 })
 
@@ -653,29 +703,28 @@ test('offscreen supply reuses terrain and drops stale padding on a border edit',
     }
   r.set(0, 50, 10, WATER)
   r.settle()
-  assert.equal(r.get(0, 50, 12), FLOW + 4)
+  assert.equal(r.get(0, 50, 12), FILLED + 4)
   r.water.unloaded('-1,0')
   r.chunks.delete('-1,0')
   let reads = 0
-  const generate = r.terrain.generate.bind(r.terrain)
-  r.terrain.generate = (...args) => {
+  const generate = r.terrain.generateChunk.bind(r.terrain)
+  r.terrain.generateChunk = (...args) => {
     reads++
     return generate(...args)
   }
   for (let i = 0; i < 20; i++) {
-    r.water.changed(1, 50, 12)
+    r.set(1, 50, 12, i % 2 ? STONE : 7)
     r.settle()
-    assert.equal(r.get(0, 50, 12), FLOW + 4)
+    assert.equal(r.get(0, 50, 12), FILLED + 4)
   }
   assert.equal(reads, 1)
   r.set(0, 50, 10, AIR)
-  r.water.changed(1, 50, 12)
   r.tick()
   assert.equal(r.get(0, 50, 12), AIR)
   assert.equal(reads, 2)
-  // Drainage at the second end changes the same chunk's padding again.
+  // The entire component drains in the same publication.
   r.settle()
-  assert.equal(reads, 3)
+  assert.equal(reads, 2)
   r.load(-1, 0)
   r.settle()
   assert.deepEqual(r.water.snapshot(), [])
@@ -703,8 +752,236 @@ test('a long stepped stream can keep flowing from evicted chunks without regener
     r.water.unloaded(k, r.chunks.get(k)!.cells)
     r.chunks.delete(k)
   }
-  r.terrain.generate = () => assert.fail('An unchanged upstream chunk was regenerated')
+  r.terrain.generateChunk = () => assert.fail('An unchanged upstream chunk was regenerated')
   r.settle()
-  assert.equal(r.get(199, 40, 8), FLOW + 4)
+  // The last sealed step retains water, allowing a second fall at 197.
+  assert.equal(r.get(197, 40, 8), FILLED)
+  assert.equal(r.get(199, 40, 8), FILLED + 2)
   assert.deepEqual(r.water.snapshot(), [])
+})
+
+test('round 4: both depths repair a saved hole and feed an outlet regardless of load order', () => {
+  for (const depth of [1, 2]) {
+    const pool = new Rig()
+    for (let x = -3; x <= 3; x++)
+      for (let z = 11; z <= 17; z++) {
+        for (let y = 47; y <= 49; y++) pool.write([x, y, z, STONE])
+        pool.write([x, 50, z, Math.abs(x) === 3 || Math.abs(z - 14) === 3 ? STONE : WATER])
+      }
+    for (let y = 49; y >= 50 - depth; y--) {
+      for (let x = -2; x <= 2; x++) for (let z = 12; z <= 16; z++) pool.set(x, y, z, AIR)
+      pool.settle()
+      assert.equal(pool.get(0, y, 14), FILLED)
+    }
+    for (const x of [0, 3]) {
+      const live = pool.reload()
+      live.set(x, 50, 14, AIR)
+      const delayed = live.reload()
+      delayed.chunks.delete('-1,0')
+      delayed.water.unloaded('-1,0')
+      delayed.tick()
+      delayed.tick()
+      delayed.load(-1, 0)
+      for (const r of [live, delayed]) {
+        r.settle()
+        assert.equal(r.get(x, 50, 14), x === 0 ? FILLED + 1 : FLOW + 1)
+        assert.equal(r.get(0, 49, 14), FILLED)
+      }
+      assert.deepEqual(delayed.edits.snapshot().sort(), live.edits.snapshot().sort())
+      assert.deepEqual(
+        delayed.water.checkpoint().channels.sort(),
+        live.water.checkpoint().channels.sort(),
+      )
+    }
+  }
+})
+
+test('a distant wall changes the first cold mesh and fog on both sides of a seam', () => {
+  const r = new Rig()
+  r.load(1, 0)
+  for (let x = 11; x <= 20; x++) {
+    r.write([x, 49, 8, STONE])
+    for (const z of [7, 9]) r.write([x, 50, z, STONE])
+  }
+  r.write([11, 50, 8, STONE])
+  r.write([20, 50, 8, STONE])
+  r.set(12, 50, 8, WATER)
+  for (const closed of [true, false]) {
+    if (!closed) r.set(20, 50, 8, AIR)
+    r.settle()
+    const cold = r.reload()
+    assert.equal(cold.water.active, false)
+    for (const cx of [0, 1]) {
+      if (cx) cold.load(cx, 0)
+      const cells = cold.chunks.get(key(cx, 0))!.cells
+      assert.equal(cells[index(15 - cx * 16, 50, 8)], closed ? 251 : 243)
+      assert.equal(cells[index(16 - cx * 16, 50, 8)], closed ? 252 : 244)
+      assert.equal(underwater(cells, cx ? 16.01 : 15.99, 50.8, 8.5), closed)
+      const vertices = mesh(cells).pos
+      let corners = 0
+      for (let i = 0; i < vertices.length; i += 3) {
+        if (
+          vertices[i] !== 16 - cx * 16 ||
+          vertices[i + 2] !== 8 ||
+          vertices[i + 1] <= 50 ||
+          vertices[i + 1] >= 51
+        )
+          continue
+        assert.ok(Math.abs(vertices[i + 1] - (closed ? 50.88 : 50.68)) < 0.00001)
+        corners++
+      }
+      assert.ok(corners > 0)
+    }
+  }
+})
+
+test('water import rejects contradictory surfaces, permissions, queued edits and illegal bytes', () => {
+  const base = {
+    ...create('Water', 'Lake150'),
+    version: 2,
+    water: [],
+    channels: [],
+    operations: [],
+  }
+  const read = (patch: object) => parseSave(JSON.stringify({ ...base, ...patch }))
+  assert.throws(() => read({ edits: [[0, 50, 0, 255]] }))
+  assert.throws(() => read({ edits: [[0, 50, 0, WATER]], channels: [[0, 50, 0, 31]] }))
+  assert.throws(() =>
+    read({
+      edits: [[0, 50, 0, WATER]],
+      channels: [[0, 50, 0, 31 | (7 << 5)]],
+      water: [[0, 50, 0]],
+    }),
+  )
+  assert.throws(() => read({ channels: [[0, 50, 0, 31]] }))
+  assert.throws(() => read({ operations: [[0, 50, 0, AIR, STONE]] }))
+  assert.throws(() => read({ edits: [[0, 50, 0, 239]] }))
+  assert.throws(() => read({ bar: base.bar.map(() => 255) }))
+  // A fabricated downward delivery cannot hide a missing waterfall.
+  assert.throws(() => read({ edits: [[0, 50, 0, WATER]], channels: [[0, 50, 0, 16 | (8 << 21)]] }))
+  const old = {
+    ...base,
+    version: 1,
+    edits: [
+      [0, 52, 8, WATER],
+      [0, 51, 8, 239],
+      [0, 50, 8, FLOW],
+      [0, 49, 8, STONE],
+      [2, 51, 8, FLOW],
+    ],
+  }
+  const copy = read(old)
+  assert.equal(copy.version, 2)
+  assert.equal(copy.edits.find(([x, y]) => x === 0 && y === 51)?.[3], FLOW)
+  assert.ok(!copy.edits.some(([x, , , v]) => x === 2 && isFlow(v)))
+  assert.equal(copy.channels!.find(([, y]) => y === 52)![3] & 31, 16)
+  assert.deepEqual(read(copy).edits, copy.edits)
+  assert.equal(old.edits[1][3], 239)
+})
+
+test('a 65-chunk recheck survives eviction and a late edit cancels stale support', () => {
+  const r = new Rig()
+  for (let cx = 1; cx < 65; cx++) r.load(cx, 0)
+  const water: Cell[] = [],
+    channels: Edit[] = []
+  for (let x = 0; x < 1040; x++) {
+    r.write([x, 49, 8, STONE])
+    for (const z of [7, 9]) r.write([x, 50, z, STONE])
+    if (!x || x === 1039) {
+      r.write([x, 50, 8, STONE])
+      continue
+    }
+    r.write([x, 51, 8, WATER])
+    water.push([x, 51, 8])
+    channels.push([x, 51, 8, 16])
+  }
+  r.water = new Water({ water, channels })
+  for (let cx = 0; cx < 65; cx++) r.water.loaded(cx, 0)
+  r.settle()
+  assert.equal(r.get(1038, 50, 8), FILLED)
+  for (let cx = 0; cx < 64; cx++) {
+    const k = key(cx, 0),
+      c = r.chunks.get(k)!
+    r.water.unloaded(k, c.cells, c.original)
+    r.chunks.delete(k)
+  }
+  r.set(1039, 50, 8, AIR)
+  assert.equal(r.tick(9000), 0)
+  assert.ok(r.water.busy)
+  assert.equal(r.get(1038, 50, 8), FILLED)
+  r.set(1039, 50, 8, STONE)
+  r.settle()
+  assert.equal(r.get(1038, 50, 8), FILLED)
+  r.set(1039, 50, 8, AIR)
+  r.settle()
+  r.load(0, 0)
+  assert.equal(r.get(1, 50, 8), FLOW)
+  r.set(1039, 50, 8, STONE)
+  r.settle()
+  assert.equal(r.get(1, 50, 8), FILLED)
+})
+
+test('an unloaded wet tail gains support but waits to gain reach until after reload and resume', () => {
+  const r = new Rig()
+  for (let x = -2; x <= 1; x++)
+    for (let z = 2; z <= 12; z++) {
+      r.write([x, 49, z, STONE])
+      r.write([x, 50, z, x === 0 && z >= 3 && z <= 11 ? AIR : STONE])
+    }
+  r.set(0, 50, 11, WATER)
+  r.settle()
+  assert.equal(r.get(0, 50, 4), 247)
+  r.water.unloaded('0,0')
+  r.chunks.delete('0,0')
+  r.set(-1, 50, 3, WATER)
+  r.settle()
+  const copy = r.reload()
+  assert.equal(copy.get(0, 50, 3), FILLED + 1)
+  assert.equal(copy.get(0, 50, 4), 255)
+  copy.tick()
+  assert.equal(copy.get(0, 50, 4), 250)
+})
+
+test('coordinate limits discard illegal siblings before recording deliveries', () => {
+  for (const sign of [1, -1])
+    for (const axis of [0, 2]) {
+      const edge = sign * 1e6
+      const cell = (n: number): Cell => (axis === 0 ? [n, 55, 6] : [6, 55, n])
+      const r = new Rig()
+      const source = cell(edge),
+        inward = cell(edge - sign)
+      for (const [x, , z] of [source, inward]) {
+        r.load(chunk(x), chunk(z))
+      }
+      for (const [x, , z] of [source, inward]) {
+        r.write([x, 54, z, STONE])
+        for (const d of [-1, 1])
+          r.write([x + (axis === 2 ? d : 0), 55, z + (axis === 0 ? d : 0), STONE])
+      }
+      r.set(...source, WATER)
+      r.tick()
+      assert.equal(r.get(...inward), 241)
+      assert.doesNotThrow(() => r.reload())
+    }
+})
+
+test('only a direct opening activates a dormant outlet, including across cold owners', () => {
+  const r = trench()
+  r.write([-1, 50, 15, WATER])
+  r.write([1, 50, 15, STONE])
+  r.set(1, 50, 15, 7)
+  r.set(-1, 50, 15, WATER)
+  const copy = r.reload()
+  copy.settle()
+  assert.equal(copy.get(0, 50, 15), AIR)
+  copy.water.unloaded('-1,0')
+  copy.chunks.delete('-1,0')
+  copy.set(0, 50, 15, STONE)
+  copy.set(0, 50, 15, AIR)
+  copy.settle()
+  assert.equal(copy.get(0, 50, 15), AIR)
+  const resumed = copy.reload()
+  resumed.settle()
+  assert.equal(resumed.get(0, 50, 15), FILLED + 1)
+  assert.equal(resumed.get(-2, 50, 15), AIR)
 })

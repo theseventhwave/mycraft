@@ -36,13 +36,13 @@ Choose **Water** in the inventory and right-click to place a source. Water falls
 
 - With Water selected, left-click a water block to remove it. A gap in a lake refills from its neighbours. Remove an isolated source and its stream recedes.
 - Select a solid block to aim through water at the bed. Right-click to build a dam. Water supplied from the other side will stay.
-- Try [Waterworks](docs/playtest/waterworks.mycraft) via **My Worlds → Import World**. The crosshair starts on the red brick gate. Break it to fill the pool, then right-click in the same spot to stop the waterfall. If prompted to click to look, click once to activate the camera first.
+- Try [Waterworks](docs/playtest/waterworks.mycraft) via **My Worlds → Import World**. The crosshair starts on the red brick gate. Break it to fill the pool and watch the water spill over the rim. Right-click in the same spot to stop the waterfall. If prompted to click to look, click once to activate the camera first.
 
 ![Water pouring from the opened gate into the stone basin](docs/playtest/waterworks.jpg)
 
-Closing a dam cuts off the downstream supply immediately. It can take several ticks for the old water to clear. A second source can keep the channel wet.
+An enclosed layer can carry water above it once every block in that layer is wet and supported. If two pools share a passage, even under a roof, a leak in one can stop the other from overflowing. Seal the passage to separate the pools. Closing a dam drains water that has lost its supply on the next completed update.
 
-Opening an older world keeps its layout intact. Generated lakes and previously placed water act as sources when nearby blocks change. Flow pauses outside loaded chunks and resumes when you return. Saves and exports include the current stream and any pending updates. Use this build or newer to open worlds with flowing water.
+Opening an older build leaves its water sources dormant. Digging out stone or a water source lets adjacent sources flow into the opening. A stream can enter an unloaded chunk but waits there until you return. Saves and exports preserve work in progress.
 
 ## Saves and sharing
 
@@ -54,7 +54,7 @@ The browser stores each world in IndexedDB on this device and origin. A differen
 
 Autosave writes player state, changed blocks and pending water updates together every four seconds. Water updates are stored by chunk, so unchanged areas can stay on disk. If a different tab saved first, **Save My Copy** preserves this tab as a separate world. **Discard & Reload** drops this tab’s changes and opens the latest save. You can also export before choosing.
 
-Older local worlds migrate automatically. Save and close older MyCraft tabs before opening the upgraded version. The portable file format stays at version 1. Browser settings are now specific to MyCraft and start at defaults after the upgrade.
+Save and close older MyCraft tabs before opening the upgraded version. Played worlds now save in version 2. Version 1 backups still open. Worlds with flowing water from the development preview open as upgraded copies, leaving the originals available for export. The preview omitted some information about outlets, so streams without a verifiable supply may disappear in the copy. Use this build or newer to open version 2 files.
 
 ## Verify a release
 
@@ -64,7 +64,7 @@ npm run build
 npm run preview -- --host 127.0.0.1
 ```
 
-With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles. For the iPad trackpad check in WebKit, run `npx playwright install webkit` and `node tests/trackpad.mjs` against the same preview. For the optional autosave check with 250,000 edits and 250,000 paused water updates, run `CHROME_CHANNEL=chrome node tests/autosave.mjs` against the same preview.
+With the preview running at [the local project path](http://127.0.0.1:4173/mycraft/), run `CHROME_CHANNEL=chrome npm run test:browser` in a second terminal using installed Chrome. Alternatively, run `npx playwright install chromium` followed by `npm run test:browser`. The browser test uses temporary profiles. To check water and saves with pointer capture disabled, run `CHROME_CHANNEL=chrome node tests/browser.mjs --water`. For the iPad trackpad check in WebKit, run `npx playwright install webkit` and `node tests/trackpad.mjs` against the same preview. For the optional autosave check with 250,000 edits and 250,000 paused water updates, run `CHROME_CHANNEL=chrome node tests/autosave.mjs` against the same preview.
 
 ## Development and deployment
 
@@ -72,10 +72,10 @@ Block IDs in `src/blocks.ts` are saved in world files. Append new definitions to
 
 ### How water settles
 
-- The simulation checks up to 192 queued cells every 100 ms while there is work. IDs 239–247 describe submerged, falling and spreading water. Only Water (ID 5) supplies a stream.
-- Before wetting a cell, the simulation follows existing wet blocks back to a source. Each horizontal step uses one of seven steps. Moving up to the feeder of a waterfall resets that allowance. A loop with no source runs out of steps. A batch shares the results of these checks and discards them before the next batch.
-- A path can cross the view boundary. The simulation keeps up to 64 offscreen chunks for supply checks. Edits invalidate cached chunks including their one-block borders. Distant updates stay paused until the chunk loads again.
-- When a stream regains its supply, even a block whose water level stayed the same passes the check downstream. Checks travel down or toward the next weaker flow level so they stop when a stream settles.
-- Water spreads sideways over solid ground or a standing column that reaches a bed. A lake can fill a deeper bed from the bottom up. The renderer and underwater fog use the same surface corners and triangle diagonal, including the original lake boundary for shallow repairs.
+- The game starts a wave after 100 ms of active simulation time. Each wave moves water one step. Work can continue across frames, and a new player edit cancels any unpublished wave.
+- Water (ID 5) is a source. IDs 240–247 encode flow distance. IDs 248–255 also record support. The renderer and underwater fog read the same surface heights and triangle diagonal, including on the first frame after loading.
+- The simulation keeps up to 64 offscreen chunks for supply checks. It records which transfers have already happened, so rechecking a supply path across unloaded chunks cannot send new water out of them.
+
+See the [water rules and test cases](docs/water-design.md) for the executable reference model, production implementation and save format.
 
 Use feature branches and request owner review before merging into `master`. The Pages workflow is manual and restricted to `master`. It requires Pages enabled with GitHub Actions as the source. Confirm hosting and visibility with the owner before publishing.

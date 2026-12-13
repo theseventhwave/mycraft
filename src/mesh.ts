@@ -27,38 +27,36 @@ const corners = [
 ]
 // Sample the four cells touching a corner. Both chunks see the same
 // heights at the seam. Keep lake surfaces level and slope draining streams.
-function waterTop(a: Uint8Array, i: number, dx: number, dz: number, original?: Uint8Array) {
+function waterTop(a: Uint8Array, i: number, dx: number, dz: number) {
   let height = 0
   for (const j of [i, i + dx, i + dz, i + dx + dz]) {
     const id = a[j]
     if (!isWater(id)) continue
     if (isWater(a[j + LAYER])) return 1
-    // Repairs over standing water belong to the lake surface. Only a
-    // stream crossing a dry bed or ledge slopes down with distance.
-    const bed = a[j - LAYER]
-    const lake = original?.[j] === WATER || bed === WATER || bed === FILLED
-    const distance = id === WATER || lake ? 0 : id - FLOW
+    // Saved support makes the very first border mesh and fog query agree,
+    // even if the retaining wall is several chunks away.
+    const distance = id === WATER || id >= FILLED ? 0 : id - FLOW
     height = Math.max(height, 0.88 - 0.1 * Math.max(0, distance - 1))
   }
   return height
 }
 // Top faces use the diagonal between (0,1) and (1,0). Sample those same
 // triangles at the eye position, including the padded border of the chunk.
-export function underwater(a: Uint8Array, x: number, y: number, z: number, original?: Uint8Array) {
+export function underwater(a: Uint8Array, x: number, y: number, z: number) {
   if (y < 0 || y >= HEIGHT) return false
   const i = index(Math.floor(x) & (SIZE - 1), Math.floor(y), Math.floor(z) & (SIZE - 1))
   if (!isWater(a[i])) return false
   const u = x - Math.floor(x),
     v = z - Math.floor(z)
-  const h10 = waterTop(a, i, 1, -WIDTH, original),
-    h01 = waterTop(a, i, -1, WIDTH, original)
+  const h10 = waterTop(a, i, 1, -WIDTH),
+    h01 = waterTop(a, i, -1, WIDTH)
   const surface =
     u + v <= 1
-      ? waterTop(a, i, -1, -WIDTH, original) * (1 - u - v) + h10 * u + h01 * v
-      : waterTop(a, i, 1, WIDTH, original) * (u + v - 1) + h10 * (1 - v) + h01 * (1 - u)
+      ? waterTop(a, i, -1, -WIDTH) * (1 - u - v) + h10 * u + h01 * v
+      : waterTop(a, i, 1, WIDTH) * (u + v - 1) + h10 * (1 - v) + h01 * (1 - u)
   return y - Math.floor(y) < surface
 }
-export function mesh(a: Uint8Array, original?: Uint8Array) {
+export function mesh(a: Uint8Array) {
   const pos: number[] = [],
     uv: number[] = [],
     color: number[] = [],
@@ -92,9 +90,7 @@ export function mesh(a: Uint8Array, original?: Uint8Array) {
               vy = y + 0.5 + (n[1] + r * v[1]) * 0.5,
               vz = z + 0.5 + (n[2] + s * u[2] + r * v[2]) * 0.5
             const top =
-              liquid && vy > y
-                ? y + waterTop(a, i, vx > x ? 1 : -1, vz > z ? WIDTH : -WIDTH, original)
-                : vy
+              liquid && vy > y ? y + waterTop(a, i, vx > x ? 1 : -1, vz > z ? WIDTH : -WIDTH) : vy
             pos.push(vx, top, vz)
             uv.push(
               ((t % 8) + (s < 0 ? 0.008 : 0.992)) / 8,
