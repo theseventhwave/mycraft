@@ -1,12 +1,7 @@
-// Executable design for #19. No network, token, production route or game imports.
-// The host supplies a bounded request body, the firewall result and a fake GitHub.
-type Inbox =
-  | { kind: 'project'; owner: string; id: string }
-  | { kind: 'repo'; owner: string; name: string; id: number }
-
-type Reply = { status: number; body: unknown }
-type Exchange = (method: 'GET' | 'POST', path: string, data?: unknown) => Promise<Reply>
-type Settings = { inbox: Inbox; code: string; origin: string; enabled: boolean }
+// Offline dry run for #19. All transport, credentials and firewall results are test doubles.
+type Inbox = { owner: string; ownerId: number; name: string; id: number }
+type Exchange = (request: Request) => Promise<Response>
+type Settings = { inbox: Inbox; token: string; code: string; origin: string; enabled: boolean }
 type Attempt = { origin: string; allowed: boolean; body: string }
 type Result = 'sent' | 'invalid' | 'locked' | 'slow' | 'unavailable' | 'uncertain'
 
@@ -25,48 +20,47 @@ function plain(value: unknown, max: number): value is string {
   )
 }
 
-const query = `query Inbox($id: ID!) {
-  node(id: $id) { ... on ProjectV2 { id public closed viewerCanUpdate owner { ... on User { id } } } }
-}`
-const mutation = `mutation Submit($input: AddProjectV2DraftIssueInput!) {
-  addProjectV2DraftIssue(input: $input) { projectItem { id } }
-}`
-function graphql(reply: Reply) {
-  if (reply.status !== 200 || !record(reply.body) || 'errors' in reply.body) return
-  if (record(reply.body.data)) return reply.body.data
-}
-
-// Simulate a visibility read followed by exactly one write to the configured destination.
-async function deliver(inbox: Inbox, send: Exchange, title: string, body: string): Promise<Result> {
+// Check both requests before transport. Neither caller input nor a Location
+// header may choose a new destination for the credential or submission.
+async function deliver(
+  cfg: Settings,
+  send: Exchange,
+  title: string,
+  body: string,
+): Promise<Result> {
+  const { inbox, token } = cfg
+  if (
+    !token ||
+    !Number.isSafeInteger(inbox.id) ||
+    inbox.id <= 0 ||
+    !Number.isSafeInteger(inbox.ownerId) ||
+    inbox.ownerId <= 0 ||
+    !inbox.owner ||
+    !inbox.name ||
+    !/^[A-Za-z0-9-]+$/.test(inbox.owner) ||
+    !/^[A-Za-z0-9_.-]+$/.test(inbox.name) ||
+    /^\.+$/.test(inbox.name)
+  )
+    return 'unavailable'
+  const url = 'https://api.github.com/repos/' + inbox.owner + '/' + inbox.name
+  const request = (write: boolean) =>
+    new Request(write ? url + '/issues' : url, {
+      method: write ? 'POST' : 'GET',
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: write ? JSON.stringify({ title, body }) : undefined,
+    })
   let attempted = false
   try {
-    if (inbox.kind === 'project') {
-      const read = await send('POST', '/graphql', { query, variables: { id: inbox.id } })
-      const project = graphql(read)?.node
-      if (
-        !record(project) ||
-        project.id !== inbox.id ||
-        !record(project.owner) ||
-        project.owner.id !== inbox.owner ||
-        project.public !== false ||
-        project.closed !== false ||
-        project.viewerCanUpdate !== true
-      )
-        return 'unavailable'
-      attempted = true
-      const input = { projectId: inbox.id, title, body }
-      const write = await send('POST', '/graphql', { query: mutation, variables: { input } })
-      const receipt = graphql(write)?.addProjectV2DraftIssue
-      return record(receipt) && record(receipt.projectItem) && plain(receipt.projectItem.id, 200)
-        ? 'sent'
-        : 'uncertain'
-    }
-    const path = '/repos/' + inbox.owner + '/' + inbox.name
-    const { status, body: repo } = await send('GET', path)
+    const read = await send(request(false))
+    if (read.status === 429) return 'slow'
+    if (read.status !== 200) return 'unavailable'
+    const repo: unknown = await read.json()
     if (
-      status !== 200 ||
       !record(repo) ||
       repo.id !== inbox.id ||
+      !record(repo.owner) ||
+      repo.owner.id !== inbox.ownerId ||
       repo.full_name !== inbox.owner + '/' + inbox.name ||
       repo.private !== true ||
       repo.visibility !== 'private' ||
@@ -74,13 +68,19 @@ async function deliver(inbox: Inbox, send: Exchange, title: string, body: string
       repo.has_issues !== true
     )
       return 'unavailable'
+    const post = request(true)
     attempted = true
-    const write = await send('POST', path + '/issues', { title, body })
-    return write.status === 201 &&
-      record(write.body) &&
-      typeof write.body.number === 'number' &&
-      Number.isSafeInteger(write.body.number) &&
-      write.body.number > 0
+    const write = await send(post)
+    // A definite rejection needs no duplicate warning. Never reflect a
+    // provider's error body or automatically repeat a write.
+    if (write.status === 429) return 'slow'
+    if ([400, 401, 403, 404, 410, 413, 415, 422].includes(write.status)) return 'unavailable'
+    if (write.status !== 201) return 'uncertain'
+    const receipt: unknown = await write.json()
+    return record(receipt) &&
+      typeof receipt.number === 'number' &&
+      Number.isSafeInteger(receipt.number) &&
+      receipt.number > 0
       ? 'sent'
       : 'uncertain'
   } catch {
@@ -112,7 +112,7 @@ export async function submit(req: Attempt, cfg: Settings, send: Exchange): Promi
   }
   // Indent every line as literal Markdown, including after a blank line.
   return deliver(
-    cfg.inbox,
+    cfg,
     send,
     'Playtest · ' + category,
     text
@@ -145,68 +145,4 @@ export class Composer {
       this.busy = false
     }
   }
-}
-
-type Issue = {
-  number: number
-  user: { id: number }
-  labels: { name: string }[]
-  body: string
-  pull_request?: unknown
-}
-type Card = { id: number; title: string; summary: string; status: string; released?: string }
-
-// Input is a complete public issue listing. No access to the private inbox.
-// The release snapshot maps issue numbers to verified dates for this game build.
-export function board(issues: Issue[], owner: number, released: ReadonlyMap<number, string>) {
-  const cards: Card[] = []
-  for (const issue of issues) {
-    if (
-      'pull_request' in issue ||
-      issue.user?.id !== owner ||
-      !issue.labels.some((l) => l.name === 'player-visible')
-    )
-      continue
-    const parts = issue.body?.split('<!-- player-card -->')
-    if (parts?.length !== 3) continue
-    let data: unknown
-    try {
-      data = JSON.parse(parts[1])
-    } catch {
-      continue
-    }
-    if (!record(data) || !exact(data, ['title', 'summary', 'status'])) continue
-    const { title, summary, status } = data
-    if (
-      !plain(title, 60) ||
-      !plain(summary, 180) ||
-      typeof status !== 'string' ||
-      !['idea', 'considering', 'planned', 'building', 'ready'].includes(status)
-    )
-      continue
-    const date = released.get(issue.number)
-    const card: Card = { id: issue.number, title, summary, status }
-    if (status === 'ready') {
-      if (date) card.released = date
-      else card.status = 'building'
-    }
-    cards.push(card)
-  }
-  return { version: 1, cards: cards.sort((a, b) => a.id - b.id) }
-}
-
-// Run only from the last verified release snapshot, never a checkout of master.
-export function refresh(
-  snapshot: {
-    verified: boolean
-    files: ReadonlyMap<string, string>
-    released: ReadonlyMap<number, string>
-  },
-  issues: Issue[],
-  owner: number,
-) {
-  if (!snapshot.verified) throw Error('No verified game snapshot')
-  const files = new Map(snapshot.files)
-  files.set('board.json', JSON.stringify(board(issues, owner, snapshot.released)))
-  return files
 }
