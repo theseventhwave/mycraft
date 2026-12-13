@@ -1,247 +1,282 @@
-# Dynamic water · Design dry run 2
+# Dynamic water · Design dry run 3
 
-**Proposed rules for [issue #8](https://github.com/theseventhwave/mycraft/issues/8) · 13 December 2026**
+**Design proposal for [issue #8](https://github.com/theseventhwave/mycraft/issues/8) · 13 December 2026**
 
-[First design](https://github.com/theseventhwave/mycraft/blob/294f44d749d01f79bbbf238ff6c61f4e4525991d/docs/water-design.md) · [Five design findings](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7669878601) · [Game under review](https://github.com/theseventhwave/mycraft/tree/5fb9138) · [PR #18](https://github.com/theseventhwave/mycraft/pull/18)
+[Second dry run](https://github.com/theseventhwave/mycraft/blob/86b0dd690cfb46eee3f827aa9d38523680e3bea3/docs/water-design.md) · [Review under consideration](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7670287007) · [Game baseline](https://github.com/theseventhwave/mycraft/tree/5fb9138) · [PR #18](https://github.com/theseventhwave/mycraft/pull/18)
 
-**Recommendation.** Prototype a local rule for support. Keep the fixed-point calculation of supply. Remove whole-layer certification, inlet counts, compass directions and the requirement for a straight line to a tap. Give each source explicit permission to discharge through particular faces.
+**Recommendation.** Keep the fixed-point supply calculation. Replace the eight-step containment test with a search for an actual opening. Save the result of support separately from how far water can still travel. Commit every immediate destination of a donor in the same wave, including a destination just outside the view.
 
-This is a paper design. The examples predict what the independent reference model should do. The game still has the two [round 4 failures](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7668705301). Build and challenge the reference model before work on the production scheduler.
+This document is a dry run. The outcomes below are hand-worked predictions. No replacement model or game code has been written. The original [round 4 game failures](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7668705301) remain open.
 
-[Properties](#properties-to-test) · [Local rule](#a-local-rule-for-support) · [Pseudocode](#reference-model) · [Five counterexamples](#review-counterexamples) · [Tests](#implementation-gates)
+[Containment](#containment) · [Reference algorithm](#reference-algorithm) · [Airborne outlets](#airborne-outlets) · [Cold loads](#cold-loads) · [Wave boundaries](#wave-boundaries) · [Review gates](#review-gates)
 
-## What changes for the players
+## The four decisions
 
-- A single tap still reaches seven blocks across level ground. A drop renews its reach. A closed, fully wetted trough can settle level even if it has only one inlet. A long, partly dry trench slopes toward its dry end.
-- Water arriving over a lip can fill a narrow stone shaft from the bottom up. An open waterfall spreads on the ground and keeps falling above it.
-- A leak can affect the water near it. An independently replenished pool can keep its outlet working across a connecting passage.
-- Replacing a wall with another solid block leaves a nearby dormant tap alone. Digging out the block directly against the tap opens that face.
+| Review finding                                | Decision                                                                                             | Observable test                                                              |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Five waterfalls cover the old search radius   | Follow the wet floor to its real perimeter. Any dry opening defeats retention.                       | All four gaps one layer above the landing stay dry.                          |
+| A second fall hides a channel's dry end       | Traverse every derived fall exactly like other flow, including cells with maximum reach.             | No bridge at x = 1 and no water on top of the wall.                          |
+| Identical reaches can have different surfaces | Encode eight distances times two support states in the saved cell byte.                              | Load the inlet alone. The closed trough is level and the open trough slopes. |
+| A flower's survival depends on chunk arrival  | A wave is indivisible across its immediate destinations. Delay the next step from an offscreen cell. | Once the west arrival commits, the eastern flower is already gone.           |
 
-These rules trade physical realism for predictable building. There is no conserved water volume, upward pressure or automatic creation of new sources. A level repair still spends reach.
+The main trade-off is cost. A valid enclosure can extend arbitrarily far. A fixed search radius cannot prove it. We can limit work per frame and resume the search, but cannot promise every decision will complete in a single tick.
 
-## Properties to test
+## Containment
 
-| Property                       | Exact claim                                                                                                                                                                                                                        | What would disprove it                                                              |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| More supply cannot drain water | With fixed solid geometry and existing permissions preserved, add a source at an open cell and enable its outgoing faces. Old wet cells stay wet, their best reach cannot fall, and old support survives.                          | A new tap dries even one formerly wet square.                                       |
-| Enclosed depth                 | Lower the solid floor of a sealed, flat-bottomed pool uniformly, keeping walls, inlets and headroom intact. If fixed entry points over the footprint can cover the floor within reach, the original surface and outlet still work. | An extra enclosed layer cuts off the rim.                                           |
-| Equivalent worlds              | Equal current geometry, sources and enabled faces give the same settled water. Origin, previous flow IDs, seed history and update order have no vote.                                                                              | Rebuilding a natural basin by hand changes the result with those inputs held equal. |
-| Local independence             | With the beds fixed, a band of grounded full feeds across every connection isolates the local coverage checks on its near side. The near side must retain its own supply.                                                          | A distant dry square revokes support solely through connected-component membership. |
-| Safe activation                | Inspection, chunk loading and saving cannot grant a source a new outlet.                                                                                                                                                           | A cosmetic edit starts a stream.                                                    |
-| Determinism and rest           | For fixed inputs, all fair orders converge to the same least solution. After outstanding regions resume and settle, there is no idle simulation work.                                                                              | Queue reversal changes the final map or leaves recurring ticks.                     |
+### Three separate questions
 
-Two qualifications matter. Digging through a floor into a cave changes containment. It is outside the depth claim. Also, preserving dormant outlets requires an explicit input beyond the visible blocks. A legacy tap and a newly placed tap can look identical and have different permissions. Without that distinction, unconditional history independence and protection of old builds conflict.
+1. **Can water arrive?** A source has seven horizontal steps. A down step from any verified donor restores seven. A sideways step consumes one and requires a bed under the donor. A cell with zero remaining can still fall. Use the greatest verified remaining reach. Water never moves up.
+2. **Can it carry the next layer?** A bed is a solid immediately below or water below that has proved support. A real source on a bed supports the next layer. Derived water needs a bed and a retained layer. Even a fresh waterfall with seven remaining must pass the containment test.
+3. **How high should it look?** Render a source or a supported surface level at 0.88 blocks. Use the existing distance slope for unsupported flow. A level surface still consumes reach. Water with another wet cell above it fills the block visually. Use the same corner heights, diagonal and padding for mesh and camera fog.
 
-## Choosing a support rule
+A real source is a permanent, player-removable block at a specific height. A fall is water delivered from above. They can have the same reach but have different lifetimes. Classify by the current block, never by its original terrain, its inlet direction or its distance score.
 
-| Rule examined                                                                                     | Counterexample or cost                                                                                                        | Decision                         |
-| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Every connected cell must qualify together                                                        | One breach revokes an entire connected shelf.                                                                                 | Drop it.                         |
-| Check only the four immediate neighbours                                                          | A fall's own runoff surrounds its landing after one step. A false floor can then climb up a waterfall.                        | Drop it.                         |
-| Count sources or compare their directions                                                         | A bend before a chamber changes its classification. Adding a source can split the region being measured.                      | Drop it.                         |
-| Check for an exposed edge within one more step than a stream can travel, stopping at fresh supply | A bounded, positive check. Its distance threshold and behaviour under broad sheets of falling water need adversarial testing. | Try this in the reference model. |
+### A horizontal slice
 
-## A local rule for support
+At a fixed height, walk through non-solid, non-source cells connected by shared horizontal faces. Every encountered cell must be wet and have a bed. Explore through bends, junctions, falling columns and squares with zero reach. A single dry cell or missing bed encountered before a valid boundary leaves the slice open. A missing chunk means the answer is pending.
 
-### Supply
+Three kinds of boundary can close a path.
 
-Use current solids, real sources and open cells. Plants are passable. Existing derived water is open geometry. Treat the world floor as solid. Use shared faces only.
+- **A solid wall.** No water crosses it.
+- **A grounded permanent source at this height.** This square stays full in its own right and has a proven bed. It is a fixed water level at the boundary. Its outward flow still needs permission. An unsupported source cannot close the path.
+- **A flooded entrance to a covered passage** satisfying the exact geometry below.
 
-Each cell has a best remaining reach from **0 to 7**. Dry is below zero. Every source has 7. A verified downward move restores 7, including after lateral travel. A horizontal move costs one and requires a bed under the **donor**. A recipient may be over a ledge. A cell with zero reach can still fall. Approved paths compete by maximum remaining reach.
+When every path closes, grant support to the whole visited set together. Do not require an existing upper layer, a particular number of inlets or any minimum remaining reach. These requirements used to make an upper repair depend on itself. A newly filled lower square can receive water sideways over stone before the layer earns support.
 
-A **bed** under a cell means that the block immediately below is solid or has already proved it can support water. A source over a bed supports the block above it. A floating source may fall but cannot spread sideways or prop up another source.
+There is an intentional difference between a spring **placed in** the floor-level channel and a tap suspended above it. Placing a grounded source at x = 2 in the channel can hold the short reach on its closed side. Suspending the source over x = 2 cannot. This is a gameplay decision about the persistent source block. Include this comparison in review.
 
-### Containment
+### Linked pools and covered passages
 
-For a wet, non-source cell on a bed, look outward along the four horizontal directions. Check every path until it reaches one of these conditions.
+A wall pierced by a submerged pipe presents a choice. If every submerged connection joins the two surface checks, a distant leak can once again disable a separately supplied pool. If any wet connection divides them, ordinary waterfalls become retaining walls. Use one explicit building rule for a pipe.
 
-1. A solid closes this path.
-2. A wet cell on a bed with full reach closes this path. It has a fresh supply from a source or an actual downward arrival. Its own ability to hold up water is a separate question.
-3. A dry square or a missing bed exposes this path. The starting cell does not earn support from this check.
-4. After checking eight horizontal steps, stop. A path whose eight steps all have wet, grounded coverage passes.
+For this proposal a pipe is a straight, one-block-wide, one-block-high passage through solid material. Compute its shape using **solids alone**.
 
-All paths must pass. Start with the neighbours, so a falling column cannot end the check at itself. A wall blocks a path through it. An open route around it still counts. An unknown cell suspends the dependent decision until its inputs are available. It supplies no evidence either way.
+- Every interior cell has solid floor, roof and both transverse side walls. The two axial neighbours are passable. Follow the maximal straight run, even across chunk seams.
+- Both ends must open into wider spaces. At the first cell beyond each end, both transverse neighbours must be passable. A roof placed across an otherwise one-wide trench fails this test. Air, plants, real sources and derived water all count as passable for shape.
+- At a room's entrance, the first cell inside the pipe must actually be wet and grounded for that room to close its surface check there. A dry entrance fails. A missing far end delays a positive pipe classification. If the walk can already prove closure by traversing the entire passage without a cut, that stronger proof suffices. A pipe cell with a solid roof never needs to carry water above it.
+- Flow still travels along the entire pipe at the normal cost. No reach is renewed. Each room must independently prove its own wet area. A wet entrance cannot supply a dry room on the other side without a real path.
 
-**Why eight?** Seven steps of runoff can be produced by a single landing on an open floor. Checking only seven would let that stream certify its own landing. The eighth square on a straight, unbounded floor is dry. Eight is the smallest radius that catches this case under the current reach rule. It is a gameplay choice, with a visible threshold, and does not describe real water pressure.
+This is a deliberately narrow convention for continuously supplied pools. It models a flooded pipe mouth as a controlled outlet. It does not simulate pressure or finite tank drainage. In a long pipe, one end can be wet while the middle is dry. This never permits flow to jump the gap.
 
-The fresh supply condition limits the effect of a leak. A cell can continue receiving a fall onto a solid bed even if its own exposed side prevents it from supporting the next layer. Another cell can rely on that continuing delivery. There is no requirement that an entire connected area share one status.
+**Limit.** An open cut, a missing roof, a wide gap or a bend does not get this exemption. Two basins sharing an unbroken open layer can lose support together. This narrows the second draft's independence claim to an actual separating structure. Test both versions of the linked-pool example. If players expect a different boundary, settle that choice before adding more exceptions.
 
-### Rendering
+### Why these boundaries
 
-A source or supported top is level at 0.88 above the cell base. Other top faces use the existing stream slope for their remaining reach. Preserve full height where water continues above. Compute corner heights once by the same rule for both meshes and fog, including diagonal interpolation and chunk padding. A support change can require a mesh refresh with no change in reach. A flat surface does not reset reach.
+| Alternative                                            | Disqualifying example                                                                                                        |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| Increase the search radius                             | More taps can cover any fixed radius. The second fall in the channel also ended the old search before the radius mattered.   |
+| Count downward arrivals as walls                       | A pair of falls in a narrow trench can build an airborne bridge.                                                             |
+| Treat a chunk edge as a boundary                       | A camera movement changes whether the basin is closed.                                                                       |
+| Require a single sealed component across every passage | A submerged connection transmits failure through two otherwise separate rooms.                                               |
+| Use current material and passage geometry              | The proposed search can inspect a large area. It has a concrete failure witness or a complete boundary to show the reviewer. |
 
-## Reference model
+## Reference algorithm
 
-Use small, finite maps in memory with explicit edges. First solve the entire fixture repeatedly, ignoring production queues and caches. Let R be 7. The input contains current geometry and per-source permissions. For eventual settlement all open cells are candidates. For checking which previously wet donors remain live, restrict candidates to their committed positions.
+Use finite fixtures with explicit walls or open exits. In a fixture an open edge leads to a designated dry exterior. Never seal a fixture by silently truncating its coordinates. In the game an unread neighbour is unknown. Keep old flow positions for animation, but start each fresh proof from current solids, sources and outlet permissions only.
+
+An open cell is a passable cell other than a real source. Plants and old derived flow count as open. For an eventual solve all open cells are candidates. For revalidating currently wet donors, only committed derived cells are candidates. A dry candidate outside that set cannot be used as a shortcut through a basin.
 
 ```text
-solve(world, candidates, permits):
-    reach = DRY everywhere
-    reach[each real source] = R
-    holds = all solids and the world floor
+solve(snapshot, candidates):
+    reach = DRY everywhere except real sources, which have 7
+    holds = solids and the world floor
+    classify pipe geometry from solids
 
-    repeat until no fact improves:
-        for each wet cell p, including sources:
-            if canEnter(p, below(p)):
-                raise reach[below(p)] to R
+    repeat until a pass adds no facts:
+        read the previous pass and accumulate improvements
+        for each wet p, including sources:
+            if mayEnter(p, below(p)): offer 7 below p
             if bed(p) and reach[p] > 0:
-                for q in sides(p) where canEnter(p, q):
-                    raise reach[q] to at least reach[p] - 1
+                for each side q where mayEnter(p, q):
+                    offer reach[p] - 1 to q
+            if source(p) and bed(p): grant support to p
 
-        for each wet p with bed(p):
-            if source(p) or every q in sides(p) passes covered(q, R):
-                add p to holds
+        for each wet ordinary cell p:
+            result = inspectSlice(p)
+            if result is CLOSED: grant support to every visited cell
+
+        take the maximum reach offered and union all support grants
 
     return reach, holds
 
 bed(p) = below(p) in holds
-
-canEnter(p, q):
-    return q is open and q in candidates
-           and (p is derived flow or permits[p, direction(p, q)])
-
-covered(q, k):
-    if solid(q): return true
-    if dry(q) or no bed(q): return false for this pass
-    if reach[q] == R or k == 0: return true
-    return every n in sides(q) passes covered(n, k - 1)
+ordinary(p) = passable(p) and not source(p) and not pipeInterior(p)
+mayEnter(p, q) = q is open and q in candidates and
+                 (not source(p) or permitted(p, direction to q))
 ```
-
-The first call already moved one step. Seven more steps remain. The last square must still be checked for water and a bed. Cache checks by position and remaining depth for one immutable pass only. A failed check is provisional. Revisit it as soon as supply or support improves. In the reference, copying the previous pass into the next before adding facts makes this explicit.
-
-### Arguments to challenge
-
-**Termination and order.** The test for coverage uses positive facts. More water, more reach and additional beds can only make a check easier. A former failure starts no permanent veto. In a finite world each open cell has at most eight reach improvements and one support grant. The depth counter decreases on every horizontal check. Starting from the real inputs, every fair order must eventually establish each finite proof. Circular claims with no starting evidence never start. This argument concerns one fixed snapshot.
-
-**Adding a source.** Replay the previous proofs. Any old incoming path at the replaced cell can stop at the new source with reach 7. Its bed is preserved by the earlier proofs it depended on. The new source has permission for every outgoing edge the old flow used, and can hold whenever the old flow could. All other proofs remain valid by induction. This would fail if the new source inherited a closed outlet in place of a former flow edge. Include that transition explicitly in tests.
-
-**Deepening a pool.** In the stated fixture, follow the fixed inlets down to the new floor. Falls reach it without needing intermediate support. The floor can be covered within seven steps of the landing points. Every square now has a bed, and every horizontal path stays over wet ground or hits a wall. Grant support, repeat one level higher and restore the original surface. This argument needs the actual inlet paths and floor coverage. It cannot justify a blanket claim for an arbitrary excavation.
-
-**Locality.** One coverage check reads at most the 145 distinct horizontal positions in a radius-eight diamond, including the centre. A bed can in turn depend on lower layers. A supply path can travel far over many drops. This bounds one horizontal check only.
-
-**A sufficient isolation condition.** At one height draw a dividing line across every passage between two basins. Each crossing must hit a solid or a square with its own reach-7 feed and a bed that survives the breach. Every horizontal check beginning strictly on the near side then stops by the line. If the near side has its own delivery paths and its beds remain grounded independently, all its original supply and support proofs can be replayed without examining the breach. For multiple depths, establish this condition from the floor upward. If an opening undermines the dividing line on a lower storey, there is no such guarantee. This is a testable limit on the rule.
-
-## Review counterexamples
-
-These are hand-worked expectations. In the diagrams, numbers are remaining reach, the floor is solid and walls are closed unless stated.
-
-### 1 · Adding a bottom source
-
-A five-cell trough has a tap above the left end, a bottom layer and an upper layer.
 
 ```text
-                           floor lower bound     settled floor    settled upper
-before adding source       7 6 5 4 3             7 7 7 7 7        7 6 5 4 3
-after adding source        7 6 5 4 3             7 7 7 7 7        7 6 5 4 3
+inspectSlice(start):
+    queue = [start]
+    visited = empty
+    while queue is not empty:
+        p = take one cell
+        if p in visited: continue
+        if p or a required fact is unavailable: return WAIT with dependency
+        if solid(p): continue
+        if dry(p) or not bed(p): return OPEN with witness p
+        if source(p) or pipeInterior(p): continue
+        add p to visited
+        enqueue all four horizontal neighbours of p
+    return CLOSED with visited
 ```
 
-Using just the first column and the stone floor gives the lower bound shown. That alone is enough to prove coverage across the bottom. The upper layer can then spread and feed down at every position. The table compares two fresh solves and assumes no particular order of discovery. Replacing its first cell with a source loses no evidence. Neither calculation asks whether the other four squares still have a tap inside their group.
+Pipe interiors may receive and transmit water exactly like other cells. They are excluded only from the surface walk. If a source lies in a pipe, apply its source permissions in the supply calculation. Never use `reach == 7` as a termination condition. For an open result, record the witness and retry when that fact changes. A failed check cannot permanently veto a later proof.
 
-### 2 · Two pools and a distant breach
+**Unknown and dry differ.** The finite reference has all inputs. For streamed evaluation, an incomplete dependency can neither grant support nor justify an irreversible withdrawal. Resolve it asynchronously, validate its revision and repeat the affected work. Do not treat an empty ready queue with outstanding dependencies as settlement.
 
-Test two 5 × 5 pools with top sources at height 50, water at 49 and floors at 48. Use columns 0…4 and 6…10 with a one-cell connection at 5 on the middle row at 49. Open the far wall at 11 into a drop. Keep a rim outlet and a removable centre source in the left pool.
+### Properties to challenge
+
+- **Termination.** In a finite snapshot, each cell has at most eight reach improvements and one support grant. Pipe shape and source identity are fixed for that solve. A complete enclosure stays complete as facts grow. Every fair order finds the least solution. Walls removed or sources withdrawn require a fresh proof of the affected area.
+- **Adding a source.** Place a fully armed source in an open square without changing solids. Any old supply path through it can restart there with seven steps. Pipe geometry stays unchanged. If that square belonged to a previously closed slice, it already had a bed. The new boundary can split the old proof into smaller valid proofs. No inlet count or directional witness can be lost. Replay old proofs in order to check this claim.
+- **Depth.** Lower a sealed pool's floor uniformly, preserve the walls and entry paths, and require that the falling inlets can cover the new floor within reach. The bottom fills first. Repeating the same argument restores each higher layer. A hole into a cave changes the premise.
+- **Independence.** A room whose entrance stays flooded and whose own supply, floor and enclosing structure survive can keep its support when the far room leaks. If it depended on water arriving through the pipe, losing that supply can legitimately drain it.
+
+## Airborne outlets
+
+### Five taps above an open floor
+
+Use stone at y = 0. Suspend taps at y = 4 over (0,0), (±2,0) and (0,±2). At y = 1 the previous eight-step check passed even though the floor extends into dry space.
 
 ```text
-height 49     left pool    passage    right pool    breach
-x             0 1 2 3 4       5       6 7 8 9 10      11
-reach         7 7 7 7 7       6       7 7 7 7  7       6
-bed           yes throughout the pools and passage     no
+east from the centre, z = 0
+x                  0  1  2  3  4  5  6  7  8  9  10
+remaining at y=1   7  6  7  6  5  4  3  2  1  0  dry
 ```
 
-Column 10 cannot support the next layer on the exposed row. Column 4 checks 5, then stops at 6, which still receives water directly over its bed. Paths along the passage sides hit stone. The left rim keeps working. When the left centre source is removed, the square under the hole gets 6 sideways over the floor. Its neighbours see wet ground there and full feeds around it. They support the remaining top sources, which restore the hole. Repeat with deeper pools and longer passages. Removing the independent right-hand feeds can remove that protection.
+The square at 2 is a landing. Traverse it. The dry square at 10 defeats the claim at 0. This one path suffices even though every square in the old diamond is wet. At y = 2 all four gaps (±1,0) and (0,±1) remain dry. Add more falling taps and move the witness farther away. The search must still reach an opening, or show a real enclosure.
 
-### 3 · Parallel feeds, a bend and a dead end
+### Two falls in a one-wide channel
 
-For side-by-side west inlets into a completely wet, grounded, enclosed chamber, expect level water. Turn one entrance through a corner while preserving coverage and expect the same classification. A closed, fully wetted dead-end trough also settles level, even with both taps at the same end. Extend the trough past reach. The dry end prevents nearby support along paths that reach it before another fresh feed. The exposed reach slopes. Rotating an inlet alone has no effect. Changing path length enough to lose coverage legitimately changes the answer.
+At y = 1, x = 0…12 has a solid floor, side walls and a west end wall. Leave the tops of those walls exposed. Drop water at x = 0 and 2 from y = 4.
 
-### 4 · Water arriving sideways above a shaft
+| Setup                                 | First dry square        | Predicted result at y = 2                                                       |
+| ------------------------------------- | ----------------------- | ------------------------------------------------------------------------------- |
+| Only the first fall                   | 8                       | Gap at 1 dry. Wall tops dry.                                                    |
+| Both falls                            | 10                      | Walk through 2 to 10. Same dry gap and wall tops.                               |
+| Both falls, end sealed by stone at 10 | None in the fed section | Cells 0…9 are wet over stone. The trough can fill, bridge the gap and overflow. |
+| Both falls, only a roof placed at 2   | 10                      | The straight channel has no widened mouths. No pipe boundary.                   |
 
-A source steps sideways to the lip with 6 remaining. The drop reaches the bottom with 7 regardless of the earlier turn. Four walls close the bottom check. The next square up now has a bed, and the same reasoning repeats. Once the lip has a bed, its outlet receives **5**. A source directly at the lip sends **6**. Both shafts fill. Their outlet reaches differ by the actual horizontal step. Remove a wall into an open drop and recheck. Also test an open landing where the eighth square is dry. It must never grow a supporting column.
+For the sealed positive control, 0 at y = 2 has seven remaining, 1 receives six and a wall top beside 1 can receive five. Test this arrival as well. An algorithm that simply forbids overflow would pass the negative cases for the wrong reason.
 
-### 5 · A dormant tap beside an unrelated edit
+## Cold loads
 
-At x = 0 a legacy source faces dry air at 1 and stone at 2. Its east permission is off. Changing stone to brick at 2 preserves the geometry. Even if 1 is checked, saved, unloaded and restored, the east edge stays closed. A positive control places a block at 1 and then removes it. That directly opens the face, so water can enter 1. Repeat with an old tap on the other side of the same destination. Only a face actually opened by the edit may gain permission.
+### Save both reach and support
 
-## Activation and saving
+Use the remaining range of the existing unsigned cell byte for derived water in a **new version**. Store distance spent as `7 - remaining`. Use the low three bits for distance and bit 3 for committed support.
 
-Store permissions on the **source** as five directional bits, one for each side and one below. A permission means the source may use a route if geometry and support allow it. It says nothing about whether a route is wet. A queue entry means only that work needs checking.
-
-| Event                                                                            | Permission change                                                                                          | Work                                                              |
-| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Open an untouched old world or create a natural lake                             | Default closed for outward flow. Sources remain water and can support a grounded stack.                    | No sweep of the coast.                                            |
-| Place a new source, including over flowing water                                 | Arm its five faces. Geometry still blocks solid destinations.                                              | Check its neighbours and column.                                  |
-| Remove a solid or source to make an open cell                                    | Arm only the faces of real sources directly beside or above the newly opened cell, pointing into it.       | Recheck the opening, dependent beds and old paths.                |
-| Close a gate or temporarily remove support                                       | Existing permissions can stay armed behind the obstruction.                                                | Retract invalid flow. Reopen only when geometry and supply allow. |
-| Remove a source                                                                  | Delete its mask. Apply the opening rule to any surviving adjacent sources if the destination becomes open. | Recheck both sides of the former path.                            |
-| Replace one solid with another, update a mesh, reload, enqueue or inspect a cell | None.                                                                                                      | Skip unchanged hydraulic geometry.                                |
-| Flow arrives from another route                                                  | None. A wet destination never grants a dormant neighbouring source permission.                             | Propagate only the proven flow.                                   |
-
-Removing derived water leaves open geometry. Recheck its existing feeds. Do not grant a nearby tap a new outlet merely because a flow ID changed. For a direct opening across a chunk seam, determine the neighbouring source from the versioned edit snapshot, reading saved terrain if needed. Persist the face event or finish classifying it before checkpointing the edit. Never reconstruct it later from the fact that a chunk loaded.
-
-**Two saves that must differ.** In one world x = 1 has always been air and is queued for inspection. In another the player first placed a block in that air cell and then excavated it beside the tap. Both can have identical visible cells and pending coordinates. Only the second has the east-facing bit. Saving the queue alone loses information. Test the two files with the destination unloaded, then restore in both orders. Add a second test where two sources face one destination and only one source is newly placed. Remove that supplier and confirm the dormant one does not take over.
-
-**Proposed data changes.** Store sparse masks by owning chunk in the same transaction as block edits, pending work and the revision. Include them in a versioned portable save. Validate coordinates, unique ownership, source identity and valid bits. Preserve per-chunk deletion, concurrent-save acknowledgement and header-only idle autosaves. Keep generated-air pruning. The mask cannot disappear merely because some flowing water drained.
-
-- Existing v0.1 builds have no dynamic flow. Read them with dormant sources. Digging into a lake still enables the adjacent faces.
-- An unversioned preview queue cannot prove intent. For preview saves with derived flow, a conservative migration candidate enables only source faces into existing committed flow. Pending dry cells remain rechecks. This can lose a tap saved just before its first arrival or enable a neighbouring source beside someone else's flow. Retain the original backup, test both ambiguities and get a migration decision before shipping. Never claim a lossless reconstruction from a coordinate list.
-- The reference model needs only an in-memory permission map and fixture serialization. Leave [IndexedDB](../src/storage.ts) and [portable saves](../src/save.ts) untouched until the behavioural tests pass.
-
-## Settlement, animation and streaming
-
-The reference result is the eventual answer for a fixed map. Do not publish a whole future flood on the first tick. Plants are removed only where water actually arrives.
+| Saved value | Meaning                                                                                          |
+| ----------- | ------------------------------------------------------------------------------------------------ |
+| 5           | Real source. Its permissions live separately. Its bed is always rechecked before simulation use. |
+| 239         | Legacy preview value only. Reclassify during migration.                                          |
+| 240…247     | Derived, unsupported. Distance 0…7.                                                              |
+| 248…255     | Derived, supported. Distance 0…7.                                                                |
 
 ```text
-after an edit or restore:
-    apply authoritative geometry and permission changes together
-    invalidate affected old proofs, including the disconnected side of a cut
-
-one reference wave:
-    P = committed derived-water positions after player edits
-    live = solve(world, P, permits)
-    survivors = positions in P reached by live
-    arrivals = legal one-edge destinations from live into open cells outside P
-    next = survivors union arrivals
-    verify next against the same world and permission revision
-    discard superseded work if a newer edit intervened
-    commit the verified wave and plant changes together
-    stop when positions, levels and support are stable and nothing is pending
+encode(remaining, supported) = 240 + (7 - remaining) + (8 if supported else 0)
+distance(id) = id AND 7
+remaining(id) = 7 - distance(id)
+supported(id) = (id AND 8) != 0
 ```
 
-An arrival may send water on the following wave. For arrivals, apply the same edge tests with all open destinations eligible and only verified donors allowed to send. For a fixed finite world, every retained position has a proof using retained positions. Each new arrival extends such a proof. After stale cells are removed, the verified wet set grows monotonically. Once it stops, a missing reachable square would require a first untraversed edge from a proven donor. Compare that final map with the unrestricted reference solve. This is a useful check on the relationship between the rules and their animation.
+Decode only after checking the version and the derived range. Current [block definitions](../src/blocks.ts) and [save validation](../src/save.ts) do not implement this table. Version 1 must continue rejecting 248…255. Reserve 255 as valid water in the new version, never an unknown-cell sentinel. Reject all flow IDs in the inventory. Audit any subtraction from FLOW and any check for FILLED. Test all sixteen encodings and every version boundary.
 
-For the production design, use the following constraints after the reference passes.
+The saved bit records **appearance at a committed wave**. It cannot authorize a new arrival. Recompute supply and support before advancing. A support-only toggle changes the cell byte and must dirty the owner, the corresponding mesh borders, and the save even if distance did not change.
 
-1. **Invalidation.** Record old routes before a cut. Include neighbours that used a formerly fresh cell as a stopping point, cells up to eight horizontal steps away along relevant paths, and the beds above them. Propagate those dependencies transitively. Rebuild from real inputs on retraction. Never assume an eight-block edit radius suffices.
-2. **Timing.** A tick budget is a work slice, not a change to the simulated rules. Keep a barrier for each dependent wave. A long scan may yield across frames. Discard stale results before publication. A restored path must wake downstream work even if the feeder's stored ID stayed the same.
-3. **Missing data.** Check previously wet upstream cells against versioned terrain and edits without advancing dry offscreen destinations. Defer those destinations by owner chunk. A missing bed or neighbour means unfinished work. Leave restart markers until the corresponding commit and resume on chunk availability. Independent regions must keep progressing.
-4. **Checkpoints.** Freeze committed water, permissions, edits and unfinished wave seeds together. Restart an unpublished wave after reload. If partial publication is introduced, persist its exact continuation and test that export/import cannot advance one branch twice.
-5. **Performance.** Preserve the 100 ms cadence, starting budget of 192 cells and two mesh rebuilds per frame. Count coverage visits, cache misses and the worst main-thread frame independently. Share coverage results within immutable passes. Evaluate the recurrence in depth order instead of enumerating walks. Keep the 64-chunk cache, border invalidation and asynchronous cold reads. Never block on a whole waterfall synchronously.
+### Trough across a seam
 
-For identical edits at the same logical wave boundaries, compare plant loss as well as water. A player closing a gate before an arrival is a different history from closing it after a flower has washed away. Paused regions can change wall-clock arrival times. The fixed-point argument alone gives no guarantee about interleaved edits or irreversible effects.
+Place the source at world x = 12. Use local offsets 1…7 for flow and 8 for a wall or dry opening. The wall is at world x = 20, beyond the inlet chunk's one-cell padding. Load only the inlet chunk and its stored border. Keep the pending queue empty.
 
-## Where this proposal could still fail
+| Offset | Remaining | Wall at 8 | Dry opening at 8 |
+| ------ | --------- | --------- | ---------------- |
+| 1      | 6         | 249       | 241              |
+| 2      | 5         | 250       | 242              |
+| 3      | 4         | 251       | 243              |
+| 7      | 0         | 255       | 247              |
 
-| Challenge                                              | Paper prediction and decision                                                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A suspended 3 × 3 sheet falls onto an open flat floor  | At landing height, an outer feed sees a dry eighth square straight outward. Only the centre has four grounded full feeds for neighbours. One layer up those neighbours lack beds, so the centre cannot keep climbing. Repeat with a 5 × 5 sheet and irregular holes. Reject support that produces an unwanted upper outlet. |
-| A closed trough is extended by one dry square          | The formerly level surface can slope when the first dry square enters the check. Test lengths 7, 8 and 9 measured from the inlet and inspect both surface and upper discharge. A change in height must never create a new source.                                                                                           |
-| A long, deep lake crosses many seams                   | Ground checks can depend on other layers. Count every visited cell and dependency. A local horizontal rule alone gives no whole-frame bound.                                                                                                                                                                                |
-| A hole has to fill before its own supply can exist     | The least solution leaves a circular dependency dry. Require bottom-up progress on actual lake and pool fixtures. An expected wet result with no finite proof is a design failure.                                                                                                                                          |
-| A paused branch and a live branch touch the same plant | No branch may commit a speculative arrival using stale evidence. Compare snapshots immediately before and after the gate shuts, including save and reload mid-wave.                                                                                                                                                         |
+At the middle of offset 3, the closed case is level at 0.88. The open case slopes between 0.78 and 0.68. An eye at 0.80 is submerged only in the closed case. Compare the first mesh, camera fog and border vertices against the pre-save view. The renderer needs no distant geometry for this read. An empty queue stays empty.
 
-## Implementation gates
+Also open the distant wall after a settled save. A topology edit must invalidate affected old and new slices, including their offscreen members. Keep the last committed visual snapshot until the revised result publishes. A mid-recheck save must preserve the unfinished work. Reloading the inlet after publication must see the new bytes even if its mesh was absent at the time.
 
-**1. Write expectations first.** Reproduce the two [game failures](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7668705301) at 5fb9138. Specify wet maps, reach, support, armed directions, surface heights and plant outcomes for the five design cases above. Pin the following earlier findings as permanent tests.
+## Wave boundaries
 
-| Earlier review                                                                        | Required checks                                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Round 1](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7649095198) | Underwater repairs support the top. Mesh work stays bounded. 250,000 distant pending cells cost no local ticks or idle rewrites. Drainage prunes redundant air edits.                                                                                                  |
-| [Round 2](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7649643682) | Four mountain neighbours after one tick drain without further spread or plant loss. Gate preserves the poppy. A longer route stays wet. Staggered falls stay unsupported. Test deep repairs and sloping fog.                                                           |
-| [Round 3](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7656728566) | Six outlet cells refill past a paused bend. Deepened and shallow lake repairs stay level. Profile the 200-block spillway with a cold cache, a warm cache, edits and eviction.                                                                                          |
-| [Round 4](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7668705301) | In the 5 × 5 pool the lower centre fills sideways over the floor. Its surrounding direct falls close the local checks. The surface centre receives 6. Both depths feed an outlet with 6. Delay one chunk two ticks, save again and translate onto a four-chunk corner. |
+### Commit all immediate arrivals together
 
-**2. Challenge the reference before optimizing.** Use a slow whole-fixture model independent of [the existing solver](../src/water.ts). Compare a literal bounded-path search with the coverage recurrence. Enumerate small walled maps with openings, taps and holes. For each open square add a source and assert no losses. Rotate, reflect, translate across zero, vary tap positions, deepen sealed basins and compare built versus generated layouts with equal permissions. Use longer fixtures for reach boundaries. Save the smallest failing map and seed. A failed property sends the design back here.
+Choose a shared commit boundary for dependent arrivals. If a tap at the edge of a chunk can send water both east and west, those arrivals are siblings. Both count as wave 1. Ownership determines where a change is stored. It cannot decide which sibling commits first.
 
-**3. Only then compare a scheduler.** Run the reference, one-edge animation and eventual incremental engine with the same inputs. Shuffle queue order, use budgets 1, 2, 191, 192 and 193, delay every relevant chunk and checkpoint around every wave. Require identical settled maps, armed faces and empty queues. Include a spillway exceeding cache capacity. Preserve the existing 40 tests, Little Lodge and Waterworks. Verify migration and frame times on target devices before release. Keep pointer-lock automation off the owner's active desktop.
+**Proposed change to streaming.** An active donor may write its immediate arrival one cell into an unloaded chunk. The next step **from** that new cell waits for its owner to resume. This allows a flower just outside view to be washed away. It prevents a continuing simulation of distant terrain. A strict freeze at the last visible cell would require either holding the west side indefinitely or adopting different histories for the two sides.
 
-**Review request.** Try to break the local coverage rule with a small map. In particular, should a fully covered dead end become level, and can a curtain of fresh falls support an unintended shelf? Record counterexamples on [issue #8](https://github.com/theseventhwave/mycraft/issues/8) before any production rewrite.
+Take the full active affected set as one batch in the reference fixture. In production, separate jobs only if their reads, writes, support proofs and opening events are independent. Merge jobs sharing a destination or dependency before publication. If independence is uncertain, wait. No unrelated remote backlog belongs to the active wave.
+
+```text
+prepare(input revision, committed water P, active donors):
+    verify current paths with solve(world, P)
+    stage withdrawal of unproven old flow in the affected set
+    for each active verified donor:
+        collect every permitted one-edge arrival, including offscreen siblings
+        obtain current target material and original block for each owner
+    if required data is missing: suspend the batch with its restart seeds
+    combine arrivals by best reach and remove duplicate plant effects
+    re-solve over survivors and arrivals for the committed support bytes
+    stage changed cells, lost plants, border updates and next-wave seeds
+    never forward a new arrival during this wave
+
+publish(batch):
+    if any input revision changed: discard unpublished work and re-evaluate
+    otherwise swap the affected world state together at one wave boundary
+    put newly offscreen donors in their owners' paused queues
+    expose exactly this committed revision to saving and export
+```
+
+A read of an offscreen owner needs current terrain and edits, not a rendered mesh. The current [Landscape.write](../src/view.ts) assumes a resident owner. The new path must stage the owning edit against its generated base, update [Changes](../src/world.ts) and every resident halo, and invalidate cached terrain and obsolete worker replies. Never delete a washed-away plant's air override on drainage. The existing two-mesh frame budget can delay drawing. Simulation and saving observe one logical commit regardless of when each mesh is drawn.
+
+### Flower at the boundary
+
+Put an armed tap at x = 15 with an open west neighbour at 14 and a flower at 16. Keep the other sides closed and the floor solid. For both schedules, remove the tap, checkpoint and then let all work settle.
+
+| When the tap is removed                                                | East loaded                                                | East unloaded or slow                                                                |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Before wave 1 publishes                                                | Neither arrival commits. Flower survives.                  | Cancel both staged arrivals, even if west was computed first. Flower survives.       |
+| After wave 1 publishes                                                 | Both arrivals committed. Flower stays gone after drainage. | East's owning edit is already committed. Flower stays gone after drainage.           |
+| Save while east is being read, restore, then remove before publication | Same pre-wave outcome.                                     | Restore the pre-wave snapshot and restart seeds. No west-only state can be restored. |
+
+In the last row, force a pause immediately before publication in the loaded control. In the post-wave case, checkpoint once before removal and again after removal. Both saves must show the plant already gone. At rest the original plant position is an explicit air edit.
+
+**Limit of the guarantee.** A second flower at x = 17 needs a second departure from x = 16. With the owner paused, that departure has not happened. Comparing histories merely by counting west-side ticks would be invalid. Compare the same committed donor batches and player edits when testing irreversible plant loss. For fixed geometry require the same final water and support after every pending region resumes. Test the second flower separately with removal before and after its own departure batch.
+
+## Activation and persistence
+
+Keep the second draft's five permission bits per real source, one for each horizontal face and one below. Newly placed sources arm all faces. Existing dormant sources start closed. Digging a solid or removing a source opens only those adjacent source faces pointing directly into the newly open cell. Closing a path blocks flow but preserves permission. Removing a source deletes its mask. A recheck, another stream's arrival, a cosmetic wall replacement or a reload grants no permissions.
+
+The original counterexample still matters. Place a dormant tap at x = 0, air at 1 and a wall at 2. Replace the wall with a different solid. Even if 1 is pending, saved and resumed, it must stay dry. In the positive case build and remove a block at 1 itself. The tap can then flow east. Resolve a cross-border face change against the edit's own snapshot or persist that explicit event before acknowledging the edit.
+
+### Checkpoint contract
+
+- Propose portable format **2**, separate from an IndexedDB upgrade from **3 to 4**. Store encoded water in the ordinary edit chunks. Store sparse permissions, restart seeds and any outstanding opening events by owner. Keep a revision with each affected batch. Do not serialize an uncommitted write set as settled cells.
+- Freeze player state, changes, masks, paused work and restart records at the same commit boundary. Write the dirty owners and world revision in one [IndexedDB transaction](../src/storage.ts). Fence concurrent saves and preserve changes made after the snapshot. Export the same revision. A failed save leaves the previous complete checkpoint.
+- Saving during preparation retains the last committed state and enough input to restart the entire unpublished batch, including siblings and offscreen destinations. On restore, resume the saved batch even if chunk load order changes. A subsequent authoritative edit cancels superseded proposals.
+- On a settled version-2 load, decode the committed bytes and padded border edits before the worker's first mesh and the camera's first fog query. Use those same bytes for both. A stored support bit never seeds a new physics proof. Validate version, coordinates, ownership, masks, source identity and range on import. Inconsistent imported evidence must be revalidated before it can cause a new write.
+- Old v0.1 worlds with no derived water remain unchanged and dormant. Preview saves with flow IDs 239–247 lack at least one piece of evidence. Reconstruct support and distance together in a separate migration pass before publishing affected surfaces. A single FILLED value cannot recover the old distance. Read dependency chunks as needed. Do not infer permission from pending coordinates.
+- **Unresolved legacy choice.** A preview save can lack the information to distinguish an armed outlet before its first arrival from a dormant outlet awaiting inspection. Preserve the original file. Trial migration on a copy with only direct source faces into committed flow enabled. This can miss a pending first discharge or falsely authorize a neighbouring tap. Report ambiguous cases and agree a policy before shipping. No lossless recovery claim is justified.
+
+## Tests carried forward
+
+| Fixture                                                                                                                         | Expected result under this design                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [First design review](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7669878601) · five-cell, two-layer trough | The lower layer fills over stone with remaining reaches at least 7, 6, 5, 4, 3. Walls close it. Adding a grounded bottom source under the tap cannot drain the other four. The upper layer fills, then every lower square receives 7 from above.                                                                                                                                                                                       |
+| Two linked pools                                                                                                                | Use 5 × 5 rooms at y = 49 with solid floors at 48 and a source surface at 50. At x = 5 on the centre row leave a flooded passage with stone roof, floor and side walls. The two mouths open into the rooms. Breach the far wall into a drop. Only the far room loses containment. The near outlet still works and a centre hole refills. Remove the pipe roof and expect shared failure if there is now a continuous path to the drop. |
+| Converging trenches and shaft                                                                                                   | Equal fully wetted closed shapes settle alike regardless of inlet compass directions. A closed shaft fed sideways gains support one layer at a time from the bottom. A lip reached in one step sends 5 to the next cell. A source directly at the lip sends 6.                                                                                                                                                                         |
+| [Round 4](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7668705301) · built pool                              | At 49 the lower centre receives 6 sideways over the stone floor. All 25 members are wet and the walls close the layer. The missing top receives 6, then the lower centre improves to 7. With an extra layer, prove 48 before 49. Both rim outlets get 6. Repeat with a two-tick delay, a save during the wait and a four-chunk corner.                                                                                                 |
+| [Round 3](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7656728566)                                           | Refill the six squares beyond the paused bend. Repair the excavated lake bed and the shallow 4 × 4 patch. Verify the 200-block spillway under cold reads, eviction and border edits.                                                                                                                                                                                                                                                   |
+| [Round 2](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7649643682)                                           | A one-tick mountain source leaves four neighbours, then no further arrivals or plant loss. A shut gate protects the poppy. Independent supply survives. Check staggered falls, submerged repairs, deep surfaces and sloped fog.                                                                                                                                                                                                        |
+| [Round 1](https://github.com/theseventhwave/mycraft/issues/8#issuecomment-7649095198)                                           | Preserve the two-mesh frame budget, 250,000 paused-cell isolation, dirty-only autosaves and generated-air pruning. Keep Little Lodge dry and Waterworks playable.                                                                                                                                                                                                                                                                      |
+
+## Review gates
+
+1. **Attack the boundaries first.** Test the two airborne failures and their positive controls. Move a permanent spring from the channel floor to one block above it. Open a second path around a pipe. Remove a side wall, roof or floor. Try two chambers plus a narrow roofed drain into a broad flat area. Check whether the proposed difference between a submerged pipe and an open cut is acceptable gameplay.
+2. **Then build an independent reference.** Specify expected maps by hand. Compare a complete horizontal component enumeration against the wet walk. Exhaust small rooms, holes and source insertions. Rotate, reflect and translate fixtures. Reject any loss on adding a fully armed source. Compare final reach and support after wave-by-wave growth with the unrestricted solve. Keep the smallest failing maps. Do not import the production solver into the reference.
+3. **Verify persistence separately.** Round-trip all 16 flow bytes, masks, empty and paused queues, concurrent saves and each interruption point of the flower example. Test cold mesh and fog on both sides of zero. Confirm an idle reload emits no edits. Retain all 40 existing test scenarios. Where a raw ID changes, assert decoded reach and support explicitly and retain separate legacy format tests.
+4. **Only then optimize.** Make the horizontal walk iterative and resumable. Stop on a witnessed opening, remember the dependency and avoid a scan of dry terrain. Cache complete boundaries per input version. Invalidate old and new sides on a split, merge or change to any part of a pipe. Share work across a slice. Never restart a large scan at its first cell after a yield.
+5. **Measure the worst case.** A fully wet enclosed floor may require visiting every cell. A 192-cell work slice every 100 ms cannot by itself guarantee responsiveness. Budget neighbour visits and elapsed time, move heavy work off the main thread, preserve the 64-chunk cache and measure first arrival, time to settle, input delay, memory and longest frame. Verify progress beyond cache capacity. Keep browser input automation off the owner's active desktop.
+
+**Request for the next reviewer.** Please post concrete counterexamples on [issue #8](https://github.com/theseventhwave/mycraft/issues/8). Include the starting geometry, player edits, expected result and the first rule that disagrees. The highest-risk decisions are the fixed level at a permanent source, the covered-passage convention and the offscreen commit boundary.
