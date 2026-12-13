@@ -1,0 +1,120 @@
+#menu #feedback {
+  min-height: clamp(46px, 7vh, 64px);
+  font-size: clamp(23px, 2.3vw, 34px);
+  padding-inline: 13%;
+}
+#screen.home {
+  overflow-y: auto;
+}
+@media (max-height: 560px) {
+  #menu {
+    transform: none;
+    padding-bottom: 26px;
+  }
+  #menu #feedback {
+    min-height: 42px;
+  }
+}
+.feedback.panel {
+  width: min(540px, 94vw);
+  max-height: min(94dvh, calc(100vh - 24px));
+  scroll-padding: 24px;
+}
+.feedback h1:focus {
+  outline: none;
+}
+.feedback button:disabled {
+  filter: grayscale(0.75);
+  opacity: 0.7;
+  cursor: default;
+  transform: none;
+}
+.feedback button:focus-visible {
+  outline-color: #23588c;
+}
+#boards button[aria-pressed='true'] {
+  background: #294360;
+  box-shadow: inset 0 4px #152c44;
+  color: var(--paper);
+}
+.feedback input,
+.feedback textarea,
+.feedback select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  border: 3px solid var(--ink);
+  background: #fffaf0;
+  padding: 9px;
+  font:
+    17px/1.35 system-ui,
+    sans-serif;
+  color: var(--ink);
+  user-select: text;
+}
+.feedback textarea {
+  resize: vertical;
+}
+.feedback small {
+  float: right;
+}
+.feedback p:empty {
+  display: none;
+}
+#cards,
+.preview {
+  border: 3px solid #aa8154;
+  background: #fffaec;
+  padding: 12px;
+  overflow: auto;
+  max-height: min(40dvh, 420px);
+  overscroll-behavior: contain;
+}
+#cards {
+  min-height: min(190px, 32dvh);
+  text-align: center;
+}
+#cards img {
+  width: 48px;
+  height: 48px;
+}
+#cards > img {
+  margin-top: 12px;
+}
+#cards article {
+  display: flex;
+  text-align: left;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+#cards article + article {
+  border-top: 2px solid #dfc59b;
+}
+#cards article div {
+  min-width: 0;
+}
+#cards article span {
+  font:
+    bold 13px system-ui,
+    sans-serif;
+  color: #346026;
+}
+.preview p {
+  white-space: pre-wrap;
+}
+#warning,
+#reply:not(:empty),
+#notice {
+  color: #743318;
+  font:
+    600 15px/1.4 system-ui,
+    sans-serif;
+}
+#warning:empty,
+#reply:empty {
+  display: none;
+}
+#notice {
+  text-align: center;
+}

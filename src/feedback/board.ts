@@ -1,6 +1,6 @@
-import { throttled } from './github.ts'
+import { throttled } from '../../feedback/github.mjs'
 
-// Dry run. Only public reads, with transport and clock supplied by the caller.
+// Public MyCraft issues only. The owner ID prevents outside authors editing published cards.
 const url =
   'https://api.github.com/repos/theseventhwave/mycraft/issues?state=all&labels=player-visible&per_page=100&sort=updated&direction=desc'
 const owner = 108553205
@@ -15,7 +15,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-// Treat the downloaded JSON as unknown. Keep a broken card off the board.
+// Undefined means malformed API data. Null means an issue without an eligible card.
 // Never fall back to GitHub's title, body, author, discussion or links.
 function cardFrom(row: unknown) {
   if (
@@ -44,10 +44,10 @@ function cardFrom(row: unknown) {
   if (parts.length !== 3) return null
   const line = parts[1].trim()
   const fields = line.split('|')
-  if (fields.length !== 2 || /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(line)) return
+  if (fields.length !== 2 || /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(line)) return null
   const [title, summary] = fields.map((field) => field.trim())
   if (!title || !summary || Array.from(title).length > 60 || Array.from(summary).length > 180)
-    return
+    return null
   const card = { title, summary, status: status[0] }
   const closed =
     card.status === 'released' && row.state === 'closed' && typeof row.closed_at === 'string'

@@ -2,7 +2,7 @@
 
 **Use two GitHub issue lists.** A child can send a message to the private inbox through Vercel. An adult writes a separate, public summary in MyCraft. The game reads those summaries straight from GitHub when a player opens the board.
 
-This incorporates the [third review](https://github.com/theseventhwave/mycraft/issues/19#issuecomment-7675242446). The owner curates the board and marks releases manually. There is no board deployment, approval action, state branch or generated board file. Keep the existing [manual game release](../.github/workflows/pages.yml) unchanged.
+This incorporates the [third review](https://github.com/theseventhwave/mycraft/issues/19#issuecomment-7675242446). The owner curates the board and marks releases manually. There is no board deployment, approval action, state branch or generated board file. The [manual game release](../.github/workflows/pages.yml) passes only the public submission URL to the game build.
 
 ```text
 Share feedback  →  Vercel checks the submission  →  Private inbox issue
@@ -49,11 +49,11 @@ Blue flowers | Grow blue flowers in your garden.
 
 **What's new** lists up to five released, closed cards ordered by GitHub's closure time. Closure time is a convenient sorting hint. Closing a ticket or merging code alone never marks it released. A player in an old tab may need to save and reopen to try a change. Never force a reload.
 
-**Trust decision.** The owner and trusted maintainers are responsible for the text and status. While the label remains, edits become visible on the next fresh read without reapproval. An outside issue author could edit their own issue later, so the model limits cards to issues opened by the repository owner. Create a separate owner-authored issue when curating an outside suggestion. Revisit this if the group of maintainers grows.
+**Trust decision.** The owner and trusted maintainers are responsible for the text and status. While the label remains, edits become visible on the next fresh read without reapproval. An outside issue author could edit their own issue later, so the game limits cards to issues opened by the repository owner. Create a separate owner-authored issue when curating an outside suggestion. Revisit this if the group of maintainers grows.
 
 ## Reading public issues
 
-The [board model](../tests/feedback/board.ts) makes a single [list issues request](https://docs.github.com/en/rest/issues/issues#list-repository-issues) when needed. No sign-in, club code, token, Vercel request or background polling.
+The [board reader](../src/feedback/board.ts) makes a single [list issues request](https://docs.github.com/en/rest/issues/issues#list-repository-issues) when needed. No sign-in, club code, token, Vercel request or background polling.
 
 ```text
 GET https://api.github.com/repos/theseventhwave/mycraft/issues?state=all&labels=player-visible&per_page=100&sort=updated&direction=desc
@@ -66,7 +66,7 @@ keep only title, summary and status for display
 show text literally, never render HTML or Markdown
 ```
 
-**What reaches the browser.** GitHub returns full public issue objects, including author information and body text. The model discards everything except the card fields after sorting. Never fetch comments, display the raw issue as a fallback, follow returned links or log the response. The private inbox is a separate repository. Client filtering is only for presentation.
+**What reaches the browser.** GitHub returns full public issue objects, including author information and body text. The reader discards everything except the card fields after sorting. Never fetch comments, display the raw issue as a fallback, follow returned links or log the response. The private inbox is a separate repository. Client filtering is only for presentation.
 
 - Bound the small club board to the 100 most recently updated matching entries. If GitHub [reports more](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api), show “Showing recent ideas.” Remove the label from older cards to keep the list manageable.
 - [GitHub's anonymous limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) is 60 requests per hour per public IP. Devices on the same Wi-Fi share it. Reuse only the filtered result in memory for ten minutes per browser tab. Two continuously used tabs would normally need about 12 successful reads per hour combined. Reloading clears the cache.
@@ -77,7 +77,7 @@ show text literally, never render HTML or Markdown
 
 Use an empty private repository with Issues enabled and access limited to the reviewing adult. Keep all code in MyCraft. Use one [Vercel Node function](https://vercel.com/docs/functions/runtimes/node-js) under a separate [project root](https://vercel.com/docs/monorepos). No new database or individual accounts.
 
-- Keep the shared code in memory for the tab. Save unsent text in [per-tab session storage](https://developer.mozilla.org/en-US/docs/Web/API/Window/sessionStorage) so a reload keeps it. A browser may restore tabs. Say “Use Discard before sharing this device.” Clear the form and stored revision on Discard or confirmed success. If storage fails, keep text in memory and explain the limit. Other apps on the same origin may access browser storage. A generated nickname or avatar, if added later, stays local.
+- Enter the club code on the check screen for each message. The game never stores the code with the draft. Save unsent text in [per-tab session storage](https://developer.mozilla.org/en-US/docs/Web/API/Window/sessionStorage) so a reload keeps it. A browser may restore tabs. Say “Use Discard before sharing this device.” Clear the form and stored revision on Discard or confirmed success. If storage fails, keep text in memory and explain the limit. Other apps on the same origin may access browser storage. A generated nickname or avatar, if added later, stays local.
 - Send once over HTTPS to the fixed production endpoint. Use no cookies, redirects, referrer or URL parameters. Allow POST and Content-Type on OPTIONS. For `https://theseventhwave.github.io`, return that exact Access-Control-Allow-Origin on preflight, success and error responses with `Vary: Origin` and `Cache-Control: no-store`. Other Pages projects can share this origin. Check the code on the server. It can be passed along and establishes no individual identity.
 - Require JSON. Bound the stream to 4,096 bytes before parsing. Only accept code, category (idea, bug or change), description (1–400 characters) and, for bugs only, expected behaviour (1–200). Reject blank text, unexpected keys and control characters except line feeds. No profiles, worlds, screenshots or device identifiers. Never log credentials, request bodies or provider error text.
 - Give only the production function an expiring fine-grained token for the inbox with [Metadata read](https://docs.github.com/en/rest/repos/repos#get-a-repository) and [Issues write](https://docs.github.com/en/rest/issues/issues#create-an-issue). It can read and edit private issues. Keep the inbox private throughout its lifetime. Stop writes before changing visibility. Check notification email copies, deletion and retention before use.
@@ -105,12 +105,32 @@ Allow three seconds to read the incoming body and five seconds per GitHub call. 
 
 Restore a possibly sent draft with a duplicate warning and an explicit Send again option. Never restore a busy state. Clear the flag on a definite refusal unless an earlier attempt is still uncertain. Treat an unreadable browser reply as uncertain. Repeated taps while sending are ignored. A late success cannot erase a newer draft. An adult can combine duplicates after a manual retry.
 
-## Operations and checks still needed
+## Setting up the inbox
 
-- Start with a proposed [Vercel firewall rule](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting) of ten POST attempts per IP per minute, excluding OPTIONS. Review [Hobby usage](https://vercel.com/docs/plans/hobby) on the existing account before inviting friends. Ten kids sending five messages daily for 30 days would mean 1,500 POSTs plus preflights and retries. Each successful submission makes two GitHub calls.
-- Use [production-only secrets](https://vercel.com/docs/environment-variables/sensitive-environment-variables) and [protect non-production URLs](https://vercel.com/docs/deployment-protection). Rotate by [redeploying](https://vercel.com/docs/environment-variables) with new secrets, testing the old and new codes and revoking replaced tokens. For shutdown, block submissions, revoke compromised credentials and disable the endpoint. Existing game saves and public board reads continue.
+By default the public board works and sending is off. The [game menu](../src/feedback/menu.ts) and [composer](../src/feedback/composer.ts) have no GitHub credentials. The [endpoint](../feedback/api/feedback.ts) refuses submissions outside production. Complete this setup after review.
+
+1. Create a private repository under `theseventhwave` with Issues enabled. Verify access and notification settings. Record its name and numeric ID from `gh api repos/theseventhwave/REPO --jq '{id, full_name, private, has_issues}'`, replacing `REPO` with the inbox name. Keep it private permanently.
+2. Create a fine-grained token for that repository only, with Issues read/write and Metadata read. Choose a unique club code. Use a short phrase with no leading or trailing spaces. Keep both values out of GitHub comments, local game settings and build logs.
+3. Create a separate Vercel project from MyCraft, root directory `feedback`, framework **Other**, Node 24 and production branch `master`. The [Node function](https://vercel.com/docs/functions/runtimes/node-js) uses Web Request and Response and no external dependencies. Enable Vercel system environment variables so the function can check `VERCEL_ENV`. Protect previews and old deployment URLs.
+4. Configure the firewall limit below before enabling the function. Set these variables in **Production only** and deploy. First test with dummy data.
+
+| Vercel environment variable | Value                                             |
+| --------------------------- | ------------------------------------------------- |
+| `FEEDBACK_REPO`             | Private repository name without owner             |
+| `FEEDBACK_REPO_ID`          | Numeric repository ID                             |
+| `FEEDBACK_TOKEN`            | Sensitive, expiring token restricted to the inbox |
+| `FEEDBACK_CLUB_CODE`        | Sensitive, shared club code                       |
+| `FEEDBACK_ENABLED`          | Set to `true` only when ready                     |
+
+5. Set the public GitHub Actions **variable** `MYCRAFT_FEEDBACK_URL` in MyCraft to the stable HTTPS production URL ending in `/api/feedback`. No trailing slash, redirects, query parameters or secrets. Run the approved manual Pages release. The build exposes this URL as `VITE_FEEDBACK_URL`. Removing the variable and rebuilding hides sending in new builds. To stop old tabs too, disable the endpoint immediately.
+6. Create the labels above in the public repository. Test an adult-authored card and a dummy private submission. Check the receipt, inbox visibility and absence of the original text from the board. Delete test data and verify that removing the label withdraws the card on the next fresh read.
+
+## Operating checks
+
+- Set a [Vercel firewall rule](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting) for the project that denies excess traffic above ten POST attempts per IP per minute, excluding OPTIONS. The firewall enforces this across instances. A firewall response without CORS headers looks like a lost receipt to the browser. Review [Hobby usage](https://vercel.com/docs/plans/hobby) on the existing account before inviting friends. Ten kids sending five messages daily for 30 days would mean 1,500 POSTs plus preflights and retries. Each successful submission makes two GitHub calls.
+- Use [production-only secrets](https://vercel.com/docs/environment-variables/sensitive-environment-variables) and [protect non-production URLs](https://vercel.com/docs/deployment-protection). Rotate by [redeploying](https://vercel.com/docs/environment-variables) with new secrets, testing the old and new codes and revoking replaced tokens. For shutdown, block all POSTs at the firewall, revoke the token and redeploy with `FEEDBACK_ENABLED=false`. Existing game saves and public board reads continue.
 - With dummy data, verify permissions, actual rate limits, email copies, deletion, signed-out privacy, refusal of redirects, and CORS. Check desktop and physical iPad behaviour with weak connectivity, shared Wi-Fi, storage denied and concurrent game saves. Verify label edits and withdrawal against real public cards before inviting kids.
 
 ## Verification
 
-Run `node --test tests/feedback.test.ts` on Node 24. The [tests](../tests/feedback.test.ts) use synthetic transports and cover all five findings in the [third review](https://github.com/theseventhwave/mycraft/issues/19#issuecomment-7675242446). Live setup and device testing remain separate.
+Run `node --test tests/feedback.test.ts` on Node 24. The [tests](../tests/feedback.test.ts) use synthetic transports and cover all five findings in the [third review](https://github.com/theseventhwave/mycraft/issues/19#issuecomment-7675242446). Run `CHROME_CHANNEL=chrome npm run test:feedback` with installed Chrome or `npm run test:feedback` with Playwright Chromium. The [browser checks](../tests/feedback-browser.mjs) run the real menu and handler on two loopback origins, with both GitHub transports simulated. They exercise actual CORS responses, reload during a send, Discard, a late receipt during play, storage denial and an unavailable board. They never use a live inbox or request pointer capture. Live setup and physical iPad testing remain separate.

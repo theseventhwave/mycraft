@@ -1,9 +1,9 @@
 // All requests go to synthetic transports. No network or live credentials.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Composer, postFeedback } from './feedback/composer.ts'
-import { handle, submit } from './feedback/model.ts'
-import { board, BoardReader } from './feedback/board.ts'
+import { Composer, postFeedback } from '../src/feedback/composer.ts'
+import { handle, submit } from '../feedback/api/feedback.ts'
+import { board, BoardReader } from '../src/feedback/board.ts'
 
 const origin = 'https://game.example',
   code = 'fixture-only',
@@ -12,7 +12,7 @@ const repo = { owner: 'example', ownerId: 101, name: 'inbox', id: 13 }
 const cfg = { code, origin, enabled: true, inbox: repo, token }
 const secret = 'SYNTHETIC_UNREVIEWED_TEXT'
 const idea = { category: 'idea', description: secret, code }
-const req = { origin, allowed: true, body: JSON.stringify(idea) }
+const req = { origin, body: JSON.stringify(idea) }
 const target = 'https://api.github.com/repos/example/inbox'
 const metadata = {
   id: 13,
@@ -93,7 +93,7 @@ test('a bug report needs an expectation and keeps all player text indented', asy
   })
 })
 
-test('bad input, missing settings and rate limits make no GitHub requests', async () => {
+test('bad input and missing settings make no GitHub requests', async () => {
   let calls = 0
   const send = async () => {
     calls++
@@ -120,7 +120,6 @@ test('bad input, missing settings and rate limits make no GitHub requests', asyn
   }
   for (const body of ['{', ' '.repeat(4096) + req.body])
     assert.equal(await submit({ ...req, body }, cfg, send), 'invalid')
-  assert.equal(await submit({ ...req, allowed: false }, cfg, send), 'slow')
   assert.equal(await submit({ ...req, origin: 'https://other.example' }, cfg, send), 'locked')
   for (const patch of [
     { enabled: false },
@@ -585,4 +584,45 @@ test('CORS covers preflight, receipts and failures, and invalid or oversized req
   assert.equal(calls, 0)
   assert.deepEqual(await (await check(201)).json(), { result: 'sent' })
   assert.equal(calls, 2)
+})
+
+test('client sends only the chosen fields and treats an unreadable or unexpected reply as uncertain', async () => {
+  const url = 'https://service.example/api/feedback'
+  const changed = { ...draft, expected: 'hidden bug detail' }
+  for (const reply of [
+    Response.json({ result: 'sent' }),
+    new Response(null, { status: 201 }),
+    Response.json({ result: 'invalid' }, { status: 500 }),
+  ]) {
+    const result = await postFeedback(url, changed, code, async (input) => {
+      assert.ok(input instanceof Request)
+      assert.equal(input.url, url)
+      assert.equal(input.credentials, 'omit')
+      assert.equal(input.redirect, 'error')
+      assert.equal(input.referrerPolicy, 'no-referrer')
+      assert.deepEqual(await input.json(), idea)
+      return reply
+    })
+    assert.equal(result, 'uncertain')
+  }
+})
+
+test('preview and unconfigured Vercel entry points refuse private submissions', async (t) => {
+  const { default: service } = await import('../feedback/api/feedback.ts')
+  const save = { ...process.env }
+  t.after(() => {
+    process.env = save
+  })
+  const request = () =>
+    new Request('https://example.test/api/feedback', {
+      method: 'POST',
+      headers: { origin: 'https://theseventhwave.github.io', 'content-type': 'application/json' },
+      body: req.body,
+    })
+  process.env = { VERCEL_ENV: 'preview', FEEDBACK_ENABLED: 'true', FEEDBACK_CLUB_CODE: 'wrong' }
+  assert.equal((await service.fetch(request())).status, 503)
+  process.env = { VERCEL_ENV: 'production', FEEDBACK_ENABLED: 'false', FEEDBACK_CLUB_CODE: 'wrong' }
+  assert.equal((await service.fetch(request())).status, 503)
+  process.env = { VERCEL_ENV: 'production', FEEDBACK_ENABLED: 'true', FEEDBACK_CLUB_CODE: code }
+  assert.equal((await service.fetch(request())).status, 503)
 })

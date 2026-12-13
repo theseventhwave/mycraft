@@ -1,10 +1,10 @@
-import { throttled } from './github.ts'
+import { throttled } from '../github.mjs'
 
-// Offline dry run for #19. All transport, credentials and firewall results are test doubles.
+// The Vercel firewall limits POST requests before this handler runs.
 type Inbox = { owner: string; ownerId: number; name: string; id: number }
 type Exchange = (request: Request) => Promise<Response>
 type Settings = { inbox: Inbox; token: string; code: string; origin: string; enabled: boolean }
-type Attempt = { origin: string; allowed: boolean; body: string }
+type Attempt = { origin: string; body: string }
 type Result = 'sent' | 'invalid' | 'locked' | 'slow' | 'unavailable' | 'uncertain'
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -49,9 +49,14 @@ async function deliver(
   const request = (write: boolean) =>
     new Request(write ? url + '/issues' : url, {
       method: write ? 'POST' : 'GET',
+      cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(timeout),
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: {
+        'User-Agent': 'MyCraft-Feedback',
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+      },
       body: write ? JSON.stringify({ title, body }) : undefined,
     })
   let attempted = false
@@ -98,7 +103,6 @@ export async function submit(
   send: Exchange,
   timeout = 5000,
 ): Promise<Result> {
-  if (!req.allowed) return 'slow'
   if (!cfg.enabled || !cfg.code || !cfg.origin) return 'unavailable'
   if (req.origin !== cfg.origin) return 'locked'
   if (new TextEncoder().encode(req.body).length > 4096) return 'invalid'
@@ -182,8 +186,7 @@ export async function handle(request: Request, cfg: Settings, send: Exchange = f
       /* Invalid or interrupted body. */
     }
   }
-  const result =
-    body === undefined ? 'invalid' : await submit({ origin, body, allowed: true }, cfg, send)
+  const result = body === undefined ? 'invalid' : await submit({ origin, body }, cfg, send)
   const status = {
     sent: 201,
     invalid: 400,
@@ -193,4 +196,25 @@ export async function handle(request: Request, cfg: Settings, send: Exchange = f
     uncertain: 502,
   }[result]
   return Response.json({ result }, { status, headers })
+}
+
+// Only the public endpoint URL is used in the game build. All other settings
+// belong to this separate Vercel project, scoped to Production.
+declare const process: { env: Record<string, string | undefined> }
+export default {
+  fetch(request: Request) {
+    const env = process.env
+    return handle(request, {
+      enabled: env.VERCEL_ENV === 'production' && env.FEEDBACK_ENABLED === 'true',
+      origin: 'https://theseventhwave.github.io',
+      code: env.FEEDBACK_CLUB_CODE ?? '',
+      token: env.FEEDBACK_TOKEN ?? '',
+      inbox: {
+        owner: 'theseventhwave',
+        ownerId: 108553205,
+        name: env.FEEDBACK_REPO ?? '',
+        id: Number(env.FEEDBACK_REPO_ID),
+      },
+    })
+  },
 }

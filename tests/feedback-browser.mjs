@@ -1,0 +1,231 @@
+// Two loopback origins exercise real browser preflights and POST replies.
+// Both GitHub transports use fixtures. No real token or pointer lock.
+import { chromium } from 'playwright'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { createServer as vite } from 'vite'
+import assert from 'node:assert/strict'
+import { handle } from '../feedback/api/feedback.ts'
+
+const inbox = { owner: 'fixture', name: 'private', id: 42, ownerId: 9 }
+const writes = [],
+  methods = [],
+  errors = []
+let origin, endpoint, hold
+const server = createServer(async (req, res) => {
+  methods.push(req.method)
+  const request = new Request(endpoint, {
+    method: req.method,
+    headers: req.headers,
+    body: req.method === 'POST' ? req : undefined,
+    duplex: 'half',
+  })
+  const response = await handle(
+    request,
+    { inbox, origin, enabled: true, code: 'sprout', token: 'fixture' },
+    async (r) => {
+      if (r.method === 'GET')
+        return Response.json({
+          id: 42,
+          owner: { id: 9 },
+          full_name: 'fixture/private',
+          private: true,
+          visibility: 'private',
+          archived: false,
+          has_issues: true,
+        })
+      writes.push(await r.json())
+      return Response.json({ number: writes.length }, { status: 201 })
+    },
+  )
+  if (response.status === 201 && hold) {
+    server.emit('accepted')
+    await hold.promise
+  }
+  res.writeHead(response.status, Object.fromEntries(response.headers))
+  res.end(await response.text())
+})
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+endpoint = 'http://127.0.0.1:' + server.address().port + '/api/feedback'
+const game = await vite({
+  logLevel: 'error',
+  server: { host: '127.0.0.1', port: 0 },
+  define: { 'import.meta.env.VITE_FEEDBACK_URL': JSON.stringify(endpoint) },
+})
+let browser
+try {
+  await game.listen()
+  origin = 'http://127.0.0.1:' + game.httpServer.address().port
+  browser = await chromium.launch({
+    headless: true,
+    channel: process.env.CHROME_CHANNEL,
+    executablePath: process.env.CHROME_BIN,
+  })
+  const p = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true })
+  p.setDefaultTimeout(8000)
+  p.on('pageerror', (e) => errors.push(e.message))
+  await p.addInitScript(() => {
+    HTMLCanvasElement.prototype.requestPointerLock = undefined
+    localStorage.setItem('mycraft.distance', '3')
+  })
+  const issue = {
+    user: { id: 108553205 },
+    labels: [{ name: 'player-visible' }, { name: 'released' }],
+    body: 'Hidden notes<!-- player-card -->Ice | Ice <b>slides</b>!<!-- player-card -->',
+    state: 'closed',
+    closed_at: '2026-01-02T00:00:00Z',
+  }
+  // Intercept only GitHub in the page. Browser routing can bypass CORS preflights.
+  await p.addInitScript((issue) => {
+    const realFetch = window.fetch
+    window.reads = 0
+    window.fetch = async (r, init) => {
+      if (!(r instanceof Request) || new URL(r.url).hostname !== 'api.github.com')
+        return realFetch(r, init)
+      if (window.offline) throw Error('offline')
+      window.reads++
+      if (r.headers.has('authorization')) throw Error('unexpected credentials')
+      return Response.json([
+        issue,
+        { ...issue, user: { id: 5 }, body: issue.body.replace('Ice', 'UNTRUSTED') },
+        {
+          ...issue,
+          state: 'open',
+          labels: [{ name: 'player-visible' }, { name: 'building' }],
+          body: issue.body.replace('Ice', 'Snow'),
+        },
+      ])
+    }
+  }, issue)
+  const click = (id) => p.click('#' + id)
+  const stored = () => p.evaluate(() => sessionStorage.getItem('mycraft.feedback.v1'))
+  const shot = async (name) => {
+    if (process.env.FEEDBACK_SHOTS)
+      await p.screenshot({ path: process.env.FEEDBACK_SHOTS + '/' + name + '.png' })
+  }
+  await p.goto(origin + '/mycraft/')
+  await p.waitForSelector('#feedback')
+  await p.evaluate(() => document.fonts.ready)
+  await shot('home')
+  await p.tap('#feedback')
+  await p.waitForSelector('#cards article')
+  assert.equal(await p.locator('article').count(), 2)
+  assert.match(await p.textContent('#cards'), /<b>slides<\/b>/)
+  assert.doesNotMatch(await p.textContent('#cards'), /Hidden|UNTRUSTED/)
+  await shot('ideas')
+  await click('news')
+  await p.waitForSelector('#cards article')
+  assert.equal(await p.locator('article').count(), 1)
+  assert.equal(await p.evaluate(() => window.reads), 1)
+  await click('write')
+  await p.selectOption('#category', 'bug')
+  await p.fill('#description', 'P E 123')
+  assert.ok(await p.isDisabled('#check'))
+  await p.fill('#expected', 'Stay on the bridge.')
+  await shot('bug')
+  await click('check')
+  await p.fill('#club', 'wrong')
+  await click('send')
+  await p.waitForSelector('#reply:not(:empty)')
+  assert.match(await p.textContent('#reply'), /club code/)
+  assert.equal(writes.length, 0)
+  assert.ok(methods.includes('OPTIONS'))
+  await p.fill('#club', 'sprout')
+  await click('send')
+  await p.getByText('Sent for review', { exact: true }).waitFor()
+  assert.deepEqual(writes, [
+    { title: 'Playtest · bug', body: '    P E 123\n    \n    Expected\n    Stay on the bridge.' },
+  ])
+  assert.equal(await stored(), null)
+  await click('back')
+  await click('write')
+  await p.fill('#description', 'More flowers')
+  await click('check')
+  await p.fill('#club', 'sprout')
+  hold = Promise.withResolvers()
+  const accepted = once(server, 'accepted', { signal: AbortSignal.timeout(8000) })
+  await click('send')
+  await p.waitForSelector('#send:disabled')
+  await accepted
+  assert.equal(writes.length, 2)
+  assert.doesNotMatch(await stored(), /sprout/)
+  await p.reload()
+  hold.resolve()
+  hold = undefined
+  await click('feedback')
+  await click('write')
+  assert.equal(await p.inputValue('#description'), 'More flowers')
+  await click('check')
+  assert.equal(await p.inputValue('#club'), '')
+  assert.match(await p.textContent('#warning'), /copy/)
+  assert.equal(await p.textContent('#send'), 'Send again')
+  await p.keyboard.press('Escape')
+  await click('discard')
+  assert.equal(await stored(), null)
+  await p.reload()
+  await click('feedback')
+  await click('write')
+  assert.equal(await p.inputValue('#description'), '')
+  assert.equal(writes.length, 2)
+  await p.fill('#description', 'Test a late reply')
+  await click('check')
+  await p.fill('#club', 'sprout')
+  hold = Promise.withResolvers()
+  const late = once(server, 'accepted', { signal: AbortSignal.timeout(8000) })
+  await click('send')
+  await late
+  await p.keyboard.press('Escape')
+  assert.ok(await p.isDisabled('#write'))
+  await p.keyboard.press('Escape')
+  await click('new')
+  await click('start')
+  await p.waitForSelector('#look-hint')
+  hold.resolve()
+  hold = undefined
+  await p.waitForFunction(() => !sessionStorage.getItem('mycraft.feedback.v1'))
+  assert.ok(await p.isVisible('#look-hint'))
+  await p.keyboard.press('p')
+  await click('feedback')
+  await click('write')
+  await p.selectOption('#category', 'change')
+  await p.focus('#description')
+  await p.keyboard.type('pe123')
+  assert.equal(await p.inputValue('#description'), 'pe123')
+  await p.setViewportSize({ width: 390, height: 430 })
+  assert.ok(await p.locator('.feedback').evaluate((e) => e.scrollWidth <= e.clientWidth))
+  await p.tap('#discard')
+  await click('back')
+  await click('quit')
+  await p.waitForSelector('#new')
+  await click('worlds')
+  await p.waitForSelector('.world')
+  assert.equal(await p.evaluate(() => !!document.pointerLockElement), false)
+  await p.addInitScript(() => {
+    Object.defineProperty(window, 'sessionStorage', {
+      get() {
+        throw new Error('denied')
+      },
+    })
+    window.offline = true
+  })
+  await p.reload()
+  await click('feedback')
+  await p.getByText('Ideas are unavailable right now.').waitFor()
+  await click('write')
+  await p.fill('#description', 'Memory only')
+  assert.match(await p.innerText('#storage'), /storage/)
+  await click('back')
+  await click('write')
+  assert.equal(await p.inputValue('#description'), 'Memory only')
+  await click('discard')
+  assert.deepEqual(errors, [])
+  console.log(
+    'Feedback passed: curated board, CORS refusal and receipt, interrupted send, discard, pause and save.',
+  )
+} finally {
+  hold?.resolve()
+  await browser?.close()
+  await game.close()
+  server.closeAllConnections()
+  server.close()
+}

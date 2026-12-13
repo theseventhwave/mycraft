@@ -21,6 +21,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          VITE_FEEDBACK_URL: ${{ vars.MYCRAFT_FEEDBACK_URL }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

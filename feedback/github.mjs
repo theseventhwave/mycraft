@@ -1,6 +1,7 @@
 // GitHub can signal throttling on either a public read or a private write.
 // An ordinary 403 is a refusal. Never inspect or return provider error text.
-export function throttled({ status, headers }: Response) {
+/** @param {Response} response */
+export function throttled({ status, headers }) {
   return (
     status === 429 ||
     (status === 403 &&
