@@ -1,7 +1,8 @@
 // All requests go to synthetic transports. No network or live credentials.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Composer, submit } from './feedback/model.ts'
+import { Composer, postFeedback } from './feedback/composer.ts'
+import { handle, submit } from './feedback/model.ts'
 import { board, BoardReader } from './feedback/board.ts'
 
 const origin = 'https://game.example',
@@ -179,7 +180,7 @@ test('a redirect on either leg sends no token or text to a second destination', 
 test('known refusals keep the draft without a duplicate warning, even with a non-JSON error', async () => {
   for (const status of [401, 403, 404, 410, 422, 429]) {
     const form = new Composer()
-    form.edit(secret)
+    form.edit({ category: 'idea', description: secret, expected: '' })
     let posts = 0
     const result = await form.press(() =>
       submit(req, cfg, async (r) => {
@@ -190,7 +191,7 @@ test('known refusals keep the draft without a duplicate warning, even with a non
     )
     assert.equal(result, status === 429 ? 'slow' : 'unavailable')
     assert.equal(posts, 1)
-    assert.equal(form.text, secret)
+    assert.equal(form.draft.description, secret)
   }
 })
 
@@ -203,7 +204,7 @@ test('lost write receipts, malformed successes and server failures are ambiguous
     undefined,
   ]) {
     const form = new Composer()
-    form.edit(secret)
+    form.edit({ category: 'idea', description: secret, expected: '' })
     let calls = 0
     assert.equal(
       await form.press(() =>
@@ -217,7 +218,7 @@ test('lost write receipts, malformed successes and server failures are ambiguous
       'uncertain',
     )
     assert.equal(calls, 2)
-    assert.equal(form.text, secret)
+    assert.equal(form.draft.description, secret)
   }
   assert.equal(
     await submit(req, cfg, async () => {
@@ -229,7 +230,7 @@ test('lost write receipts, malformed successes and server failures are ambiguous
 
 test('a double tap sends once and late success preserves newer text', async () => {
   const form = new Composer()
-  form.edit(secret)
+  form.edit({ category: 'idea', description: secret, expected: '' })
   let count = 0
   const send = async () => {
     count++
@@ -237,12 +238,12 @@ test('a double tap sends once and late success preserves newer text', async () =
   }
   const first = form.press(send)
   assert.equal(await form.press(send), 'ignored')
-  form.edit('New draft')
+  form.edit({ ...form.draft, description: 'New draft' })
   assert.equal(await first, 'sent')
   assert.equal(count, 1)
-  assert.equal(form.text, 'New draft')
+  assert.equal(form.draft.description, 'New draft')
   assert.equal(await form.press(send), 'sent')
-  assert.equal(form.text, '')
+  assert.equal(form.draft.description, '')
 })
 
 test('a throttled GitHub 403 on either inbox call keeps the draft and gives the wait message', async () => {
@@ -253,7 +254,7 @@ test('a throttled GitHub 403 on either inbox call keeps the draft and gives the 
       ['x-ratelimit-remaining', '95'],
     ]) {
       const form = new Composer()
-      form.edit(secret)
+      form.edit({ category: 'idea', description: secret, expected: '' })
       const calls: string[] = []
       const result = await form.press(() =>
         submit(req, cfg, async (r) => {
@@ -265,7 +266,7 @@ test('a throttled GitHub 403 on either inbox call keeps the draft and gives the 
       )
       assert.equal(result, value === '95' ? 'unavailable' : 'slow')
       assert.deepEqual(calls, leg === 'GET' ? ['GET'] : ['GET', 'POST'])
-      assert.equal(form.text, secret)
+      assert.equal(form.draft.description, secret)
     }
 })
 
@@ -431,4 +432,157 @@ test('the board respects rate-limit reset and retry headers without polling', as
     assert.deepEqual(await reader.open(send, () => 130_000), empty)
     assert.equal(calls, 2)
   }
+})
+
+test('valid exclusions alone make an empty board with normal cache lifetime', async () => {
+  for (const row of [
+    { ...item, pull_request: {} },
+    { ...item, user: { id: 88 } },
+    { ...item, labels: [] },
+  ]) {
+    const reader = new BoardReader()
+    assert.deepEqual(
+      await reader.open(
+        async () => Response.json([row]),
+        () => 0,
+      ),
+      empty,
+    )
+    assert.deepEqual(
+      await reader.open(
+        async () => Response.json([item]),
+        () => 599999,
+      ),
+      empty,
+    )
+    assert.deepEqual(
+      await reader.open(
+        async () => Response.json([item]),
+        () => 600000,
+      ),
+      view,
+    )
+  }
+})
+
+const draft = { category: 'idea' as const, description: secret, expected: '' }
+test('restore warns during or after uncertain sends, discard and success clear that draft', async () => {
+  const data = new Map<string, string>()
+  const restore = () =>
+    new Composer(() => ({
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => {
+        data.set(k, v)
+      },
+      removeItem: (k) => {
+        data.delete(k)
+      },
+    }))
+  const form = restore()
+  form.edit(draft)
+  assert.deepEqual(restore().draft, draft)
+  assert.equal(restore().possible, false)
+  await form.press(async () => {
+    assert.equal(restore().possible, true)
+    assert.equal(restore().busy, false)
+    return 'uncertain'
+  })
+  const next = restore()
+  assert.equal(next.possible, true)
+  await next.press(async () => 'locked')
+  assert.equal(restore().possible, true)
+  next.discard()
+  assert.equal(data.size, 0)
+  assert.equal(restore().draft.description, '')
+  next.edit(draft)
+  await next.press(async () => 'locked')
+  assert.equal(restore().possible, false)
+  await next.press(async () => 'sent')
+  assert.equal(data.size, 0)
+  const denied = new Composer(() => {
+    throw Error()
+  })
+  denied.edit(draft)
+  assert.equal(denied.storageFailed, true)
+  assert.equal(denied.draft.description, secret)
+})
+
+test('finite deadlines distinguish a stalled metadata check from a lost issue or browser receipt', async () => {
+  const stall = (r: Request) =>
+    new Promise<Response>((_, reject) => {
+      const timer = setTimeout(() => reject(Error('unexpected stall')), 1000)
+      r.signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        reject(r.signal.reason)
+      })
+    })
+  for (const leg of ['GET', 'POST', 'browser']) {
+    const form = new Composer()
+    form.edit(draft)
+    let calls = 0
+    const start = Date.now()
+    const result = await form.press((d) =>
+      leg === 'browser'
+        ? postFeedback(origin, d, code, async (r) => stall(r as Request), 10)
+        : submit(
+            req,
+            cfg,
+            async (r) => {
+              calls++
+              return r.method === leg ? stall(r) : info()
+            },
+            10,
+          ),
+    )
+    assert.ok(Date.now() - start < 900)
+    assert.equal(calls, leg === 'browser' ? 0 : leg === 'POST' ? 2 : 1)
+    assert.equal(result, leg === 'GET' ? 'unavailable' : 'uncertain')
+    assert.equal(form.possible, leg !== 'GET')
+    assert.equal(form.busy, false)
+    assert.deepEqual(form.draft, draft)
+  }
+})
+
+test('CORS covers preflight, receipts and failures, and invalid or oversized requests never reach GitHub', async () => {
+  const url = 'https://inbox.example/api/feedback'
+  let calls = 0
+  async function check(
+    status: number,
+    method = 'POST',
+    body: string | undefined = req.body,
+    from = origin,
+    type = 'application/json',
+  ) {
+    const response = await handle(
+      new Request(url, {
+        method,
+        body: method === 'POST' ? body : undefined,
+        headers: { origin: from, 'content-type': type },
+      }),
+      cfg,
+      async (r) => {
+        calls++
+        return r.method === 'POST' ? receipt() : info()
+      },
+    )
+    assert.equal(response.status, status)
+    assert.equal(
+      response.headers.get('access-control-allow-origin'),
+      from === origin ? origin : null,
+    )
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal(response.headers.get('vary'), 'Origin')
+    return response
+  }
+  const pre = await check(204, 'OPTIONS')
+  assert.equal(pre.headers.get('access-control-allow-methods'), 'POST')
+  assert.equal(pre.headers.get('access-control-allow-headers'), 'Content-Type')
+  await check(403, 'POST', undefined, 'https://other.example')
+  await check(403, 'POST', '{}')
+  await check(405, 'GET')
+  await check(400, 'POST', req.body, origin, 'text/plain')
+  await check(400, 'POST', req.body + ' '.repeat(4096))
+  assert.equal(calls, 0)
+  assert.deepEqual(await (await check(201)).json(), { result: 'sent' })
+  assert.equal(calls, 2)
 })

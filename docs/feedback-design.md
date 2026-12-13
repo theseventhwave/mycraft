@@ -1,8 +1,8 @@
-# Ideas & Feedback · Dry run 3 for [#19](https://github.com/theseventhwave/mycraft/issues/19)
+# Ideas & Feedback · Reviewed design for [#19](https://github.com/theseventhwave/mycraft/issues/19)
 
 **Use two GitHub issue lists.** A child can send a message to the private inbox through Vercel. An adult writes a separate, public summary in MyCraft. The game reads those summaries straight from GitHub when a player opens the board.
 
-This replaces the [second dry run](https://github.com/theseventhwave/mycraft/blob/2e8298b/docs/feedback-design.md). The owner curates the board and marks releases manually. There is no board deployment, approval action, state branch or generated board file. Keep the existing [manual game release](../.github/workflows/pages.yml) unchanged.
+This incorporates the [third review](https://github.com/theseventhwave/mycraft/issues/19#issuecomment-7675242446). The owner curates the board and marks releases manually. There is no board deployment, approval action, state branch or generated board file. Keep the existing [manual game release](../.github/workflows/pages.yml) unchanged.
 
 ```text
 Share feedback  →  Vercel checks the submission  →  Private inbox issue
@@ -59,7 +59,7 @@ The [board model](../tests/feedback/board.ts) makes a single [list issues reques
 GET https://api.github.com/repos/theseventhwave/mycraft/issues?state=all&labels=player-visible&per_page=100&sort=updated&direction=desc
 
 share one in-flight read between Ideas and What's new
-on an empty list, show an empty board
+cache a valid list with no eligible rows as an empty board, including lists of only PRs or outside authors
 ignore pull requests, other authors and issues missing the exact label
 require exactly one known status and one well-formed card block
 keep only title, summary and status for display
@@ -77,14 +77,15 @@ show text literally, never render HTML or Markdown
 
 Use an empty private repository with Issues enabled and access limited to the reviewing adult. Keep all code in MyCraft. Use one [Vercel Node function](https://vercel.com/docs/functions/runtimes/node-js) under a separate [project root](https://vercel.com/docs/monorepos). No new database or individual accounts.
 
-- Keep the shared code in memory for the tab. Save unsent text in [per-tab session storage](https://developer.mozilla.org/en-US/docs/Web/API/Window/sessionStorage) so a reload keeps it. Warn that closing the tab discards it. If storage fails, keep text in memory and explain the limit. Other apps on the same origin may access browser storage. A generated nickname or avatar, if added later, stays local.
-- Send once over HTTPS to the fixed production endpoint. Use no cookies, redirects, referrer or URL parameters. Answer OPTIONS for `https://theseventhwave.github.io`, with `Vary: Origin` and `Cache-Control: no-store`. Other Pages projects can share this origin. Check the code on the server. It can be passed along and establishes no individual identity.
+- Keep the shared code in memory for the tab. Save unsent text in [per-tab session storage](https://developer.mozilla.org/en-US/docs/Web/API/Window/sessionStorage) so a reload keeps it. A browser may restore tabs. Say “Use Discard before sharing this device.” Clear the form and stored revision on Discard or confirmed success. If storage fails, keep text in memory and explain the limit. Other apps on the same origin may access browser storage. A generated nickname or avatar, if added later, stays local.
+- Send once over HTTPS to the fixed production endpoint. Use no cookies, redirects, referrer or URL parameters. Allow POST and Content-Type on OPTIONS. For `https://theseventhwave.github.io`, return that exact Access-Control-Allow-Origin on preflight, success and error responses with `Vary: Origin` and `Cache-Control: no-store`. Other Pages projects can share this origin. Check the code on the server. It can be passed along and establishes no individual identity.
 - Require JSON. Bound the stream to 4,096 bytes before parsing. Only accept code, category (idea, bug or change), description (1–400 characters) and, for bugs only, expected behaviour (1–200). Reject blank text, unexpected keys and control characters except line feeds. No profiles, worlds, screenshots or device identifiers. Never log credentials, request bodies or provider error text.
 - Give only the production function an expiring fine-grained token for the inbox with [Metadata read](https://docs.github.com/en/rest/repos/repos#get-a-repository) and [Issues write](https://docs.github.com/en/rest/issues/issues#create-an-issue). It can read and edit private issues. Keep the inbox private throughout its lifetime. Stop writes before changing visibility. Check notification email copies, deletion and retention before use.
 
 ```text
 on Send:
-    freeze this draft revision, disable Send and make one request
+    freeze this draft revision, disable Send and save a possibly sent flag before dispatch
+    make one request with a 16-second deadline
     check the club code, rate limit and fields
     GET the configured repository without sending the child's text
     match repository ID, owner ID, full name, private visibility, Issues enabled and repository not archived
@@ -93,7 +94,7 @@ on Send:
     clear only the acknowledged draft revision and re-enable Send
 ```
 
-Both GitHub calls use the fixed API host with [redirects disabled before sending](https://developer.mozilla.org/en-US/docs/Web/API/Response/redirected). Keep the draft on every failure. Do not retry automatically.
+Allow three seconds to read the incoming body and five seconds per GitHub call. Both GitHub calls use the fixed API host with [redirects disabled before sending](https://developer.mozilla.org/en-US/docs/Web/API/Response/redirected). Keep the draft on every failure. Do not retry automatically.
 
 | Outcome                                                                                            | Message                                                            |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -102,7 +103,7 @@ Both GitHub calls use the fixed API host with [redirects disabled before sending
 | 429 or 403 with zero remaining requests or an explicit retry interval                              | “Please wait a little before trying again.”                        |
 | Lost write receipt, network failure during a write, ambiguous server failure or incomplete success | “We couldn't tell if it arrived. Sending again might make a copy.” |
 
-Repeated taps while sending are ignored. A late success cannot erase a newer draft. An adult can combine duplicates after a manual retry.
+Restore a possibly sent draft with a duplicate warning and an explicit Send again option. Never restore a busy state. Clear the flag on a definite refusal unless an earlier attempt is still uncertain. Treat an unreadable browser reply as uncertain. Repeated taps while sending are ignored. A late success cannot erase a newer draft. An adult can combine duplicates after a manual retry.
 
 ## Operations and checks still needed
 
@@ -110,10 +111,6 @@ Repeated taps while sending are ignored. A late success cannot erase a newer dra
 - Use [production-only secrets](https://vercel.com/docs/environment-variables/sensitive-environment-variables) and [protect non-production URLs](https://vercel.com/docs/deployment-protection). Rotate by [redeploying](https://vercel.com/docs/environment-variables) with new secrets, testing the old and new codes and revoking replaced tokens. For shutdown, block submissions, revoke compromised credentials and disable the endpoint. Existing game saves and public board reads continue.
 - With dummy data, verify permissions, actual rate limits, email copies, deletion, signed-out privacy, refusal of redirects, and CORS. Check desktop and physical iPad behaviour with weak connectivity, shared Wi-Fi, storage denied and concurrent game saves. Verify label edits and withdrawal against real public cards before inviting kids.
 
-## Review scope
+## Verification
 
-Run `node --test tests/feedback.test.ts` on Node 24. The [tests](../tests/feedback.test.ts) use synthetic transports. Separately, a signed-out Node request with the Pages origin returned HTTP 200 and an empty labelled list. The second open reused it. No real cards, private submissions, credentials, services or deployments were created.
-
-The [previous review](https://github.com/theseventhwave/mycraft/issues/19#issuecomment-7674849820) identified stale approvals, interrupted deployments and missed refresh events. Those paths have been removed. Fresh reads observe the labels directly. The model checks malformed responses and rate-limited 403s on both the [private submission](../tests/feedback/model.ts) and public board paths.
-
-Please review the simplified design, especially the separation of private submissions from public text, filtering, cache expiry and failure behaviour. Post findings on [issue #19](https://github.com/theseventhwave/mycraft/issues/19).
+Run `node --test tests/feedback.test.ts` on Node 24. The [tests](../tests/feedback.test.ts) use synthetic transports and cover all five findings in the [third review](https://github.com/theseventhwave/mycraft/issues/19#issuecomment-7675242446). Live setup and device testing remain separate.

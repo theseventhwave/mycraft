@@ -29,6 +29,7 @@ async function deliver(
   send: Exchange,
   title: string,
   body: string,
+  timeout: number,
 ): Promise<Result> {
   const { inbox, token } = cfg
   if (
@@ -49,6 +50,7 @@ async function deliver(
     new Request(write ? url + '/issues' : url, {
       method: write ? 'POST' : 'GET',
       redirect: 'error',
+      signal: AbortSignal.timeout(timeout),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: write ? JSON.stringify({ title, body }) : undefined,
     })
@@ -90,7 +92,12 @@ async function deliver(
   }
 }
 
-export async function submit(req: Attempt, cfg: Settings, send: Exchange): Promise<Result> {
+export async function submit(
+  req: Attempt,
+  cfg: Settings,
+  send: Exchange,
+  timeout = 5000,
+): Promise<Result> {
   if (!req.allowed) return 'slow'
   if (!cfg.enabled || !cfg.code || !cfg.origin) return 'unavailable'
   if (req.origin !== cfg.origin) return 'locked'
@@ -121,30 +128,69 @@ export async function submit(req: Attempt, cfg: Settings, send: Exchange): Promi
       .split('\n')
       .map((line) => '    ' + line)
       .join('\n'),
+    timeout,
   )
 }
 
-// One local draft per tab in this model. A late receipt only clears its own revision.
-export class Composer {
-  text = ''
-  private revision = 0
-  busy = false
-  edit(text: string) {
-    this.text = text
-    this.revision++
+async function readBody(request: Request) {
+  if (!request.body || Number(request.headers.get('content-length')) > 4096) return
+  const reader = request.body.getReader()
+  const data = new Uint8Array(4096)
+  let size = 0
+  let expired = false
+  const timer = setTimeout(() => {
+    expired = true
+    void reader.cancel().catch(() => {})
+  }, 3000)
+  let doneReading = false
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (expired) return
+      if (done) {
+        doneReading = true
+        return new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, size))
+      }
+      if (value.length + size > data.length) return
+      data.set(value, size)
+      size += value.length
+    }
+  } finally {
+    clearTimeout(timer)
+    if (!doneReading) void reader.cancel().catch(() => {})
   }
-  async press(send: (text: string) => Promise<Result>) {
-    if (this.busy || !this.text.trim()) return 'ignored'
-    this.busy = true
-    const submitted = this.revision
+}
+
+export async function handle(request: Request, cfg: Settings, send: Exchange = fetch) {
+  const headers = new Headers({ Vary: 'Origin', 'Cache-Control': 'no-store' })
+  const origin = request.headers.get('origin')
+  if (!origin || origin !== cfg.origin) return new Response(null, { status: 403, headers })
+  headers.set('Access-Control-Allow-Origin', origin)
+  if (request.method === 'OPTIONS') {
+    headers.set('Access-Control-Allow-Methods', 'POST')
+    headers.set('Access-Control-Allow-Headers', 'Content-Type')
+    return new Response(null, { status: 204, headers })
+  }
+  if (request.method !== 'POST') return new Response(null, { status: 405, headers })
+  let body
+  if (
+    request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json'
+  ) {
     try {
-      const result = await send(this.text)
-      if (result === 'sent' && submitted === this.revision) this.edit('')
-      return result
+      body = await readBody(request)
     } catch {
-      return 'uncertain'
-    } finally {
-      this.busy = false
+      /* Invalid or interrupted body. */
     }
   }
+  const result =
+    body === undefined ? 'invalid' : await submit({ origin, body, allowed: true }, cfg, send)
+  const status = {
+    sent: 201,
+    invalid: 400,
+    locked: 403,
+    slow: 429,
+    unavailable: 503,
+    uncertain: 502,
+  }[result]
+  return Response.json({ result }, { status, headers })
 }

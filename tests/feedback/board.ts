@@ -20,10 +20,9 @@ function record(value: unknown): value is Record<string, unknown> {
 function cardFrom(row: unknown) {
   if (
     !record(row) ||
-    'pull_request' in row ||
     !record(row.user) ||
-    row.user.id !== owner ||
-    typeof row.body !== 'string' ||
+    !Number.isSafeInteger(row.user.id) ||
+    (row.body !== null && typeof row.body !== 'string') ||
     !Array.isArray(row.labels)
   )
     return
@@ -32,11 +31,17 @@ function cardFrom(row: unknown) {
     if (!record(label) || typeof label.name !== 'string') return
     labels.push(label.name)
   }
-  if (!labels.includes('player-visible')) return
+  if (
+    'pull_request' in row ||
+    row.user.id !== owner ||
+    !labels.includes('player-visible') ||
+    row.body === null
+  )
+    return null
   const status = labels.filter((name) => statuses.includes(name))
-  if (status.length !== 1) return
+  if (status.length !== 1) return null
   const parts = row.body.split('<!-- player-card -->')
-  if (parts.length !== 3) return
+  if (parts.length !== 3) return null
   const line = parts[1].trim()
   const fields = line.split('|')
   if (fields.length !== 2 || /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(line)) return
@@ -55,13 +60,15 @@ export function board(data: unknown, more = false): View {
   if (!Array.isArray(data) || data.length > 100) return { kind: 'unavailable' }
   const cards: Card[] = []
   const news: { card: Card; closed: number }[] = []
+  let malformed = false
   for (const row of data) {
     const item = cardFrom(row)
+    if (item === undefined) malformed = true
     if (!item) continue
     cards.push(item.card)
     if (Number.isFinite(item.closed)) news.push(item)
   }
-  if (data.length && !cards.length) return { kind: 'unavailable' }
+  if (malformed && !cards.length) return { kind: 'unavailable' }
   news.sort((a, b) => b.closed - a.closed)
   return { kind: 'board', cards, news: news.slice(0, 5).map((item) => item.card), more }
 }
