@@ -1,3 +1,5 @@
+import { throttled } from './github.ts'
+
 // Offline dry run for #19. All transport, credentials and firewall results are test doubles.
 type Inbox = { owner: string; ownerId: number; name: string; id: number }
 type Exchange = (request: Request) => Promise<Response>
@@ -53,7 +55,7 @@ async function deliver(
   let attempted = false
   try {
     const read = await send(request(false))
-    if (read.status === 429) return 'slow'
+    if (throttled(read)) return 'slow'
     if (read.status !== 200) return 'unavailable'
     const repo: unknown = await read.json()
     if (
@@ -73,7 +75,7 @@ async function deliver(
     const write = await send(post)
     // A definite rejection needs no duplicate warning. Never reflect a
     // provider's error body or automatically repeat a write.
-    if (write.status === 429) return 'slow'
+    if (throttled(write)) return 'slow'
     if ([400, 401, 403, 404, 410, 413, 415, 422].includes(write.status)) return 'unavailable'
     if (write.status !== 201) return 'uncertain'
     const receipt: unknown = await write.json()

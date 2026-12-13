@@ -2,15 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Composer, submit } from './feedback/model.ts'
-import {
-  revoke,
-  approve,
-  board,
-  display,
-  refresh,
-  PagesQueue,
-  type Snapshot,
-} from './feedback/board.ts'
+import { board, BoardReader } from './feedback/board.ts'
 
 const origin = 'https://game.example',
   code = 'fixture-only',
@@ -32,47 +24,30 @@ const metadata = {
 }
 const info = () => Response.json(metadata)
 const receipt = () => Response.json({ number: 14 }, { status: 201 })
-const owner = 42
-const dispatch = { actor: owner, attempt: 1, ref: 'refs/heads/master' }
 const marker = '<!-- player-card -->'
-const line = 'ready | Blue flowers | Grow blue flowers in your garden.'
-function issue(text = line) {
+const line = 'Blue flowers | Grow blue flowers in your garden.'
+const card = {
+  title: 'Blue flowers',
+  summary: 'Grow blue flowers in your garden.',
+  status: 'planned',
+}
+function issue(text = line, status = 'planned') {
   return {
-    id: 1234,
     number: 17,
-    user: { id: owner, login: 'exclude-author' },
-    labels: [{ name: 'player-visible' }],
+    user: { id: 108553205, login: 'exclude-author' },
+    labels: [{ name: 'player-visible' }, { name: status }],
+    state: 'open',
+    closed_at: null,
     title: 'exclude-title',
-    body: 'exclude-body' + marker + '\n' + text + '\n' + marker + 'exclude-discussion',
-    comments: ['exclude-comment'],
+    body: 'exclude-notes' + marker + '\n' + text + '\n' + marker + 'exclude-discussion',
+    comments_url: 'exclude-comments',
   }
 }
 const item = issue()
-const approved = approve(new Map(), owner, dispatch, item, line)
-const date = '2026-12-12'
-function game(buildId: string): Snapshot {
-  return {
-    buildId,
-    files: new Map([
-      ['build.txt', buildId],
-      ['index.html', 'published'],
-      ['game.js', 'game-' + buildId],
-    ]),
-    released: new Map([[item.id, { line, date }]]),
-  }
-}
-const a = game('A'),
-  b = game('B')
-const state = { paused: false, active: a, approvals: approved }
-const ready = {
-  id: 17,
-  title: 'Blue flowers',
-  summary: 'Grow blue flowers in your garden.',
-  status: 'ready',
-  released: date,
-}
+const view = { kind: 'board', cards: [card], news: [], more: false }
+const empty = { ...view, cards: [] }
 
-test('a private issue receives the submission, only an independently approved card reaches Pages', async () => {
+test('submission creates one private issue and a separate public read only displays curated text', async () => {
   const requests: Request[] = []
   const result = await submit(req, cfg, async (r) => {
     requests.push(r)
@@ -89,10 +64,10 @@ test('a private issue receives the submission, only an independently approved ca
   for (const r of requests) assert.equal(r.headers.get('authorization'), 'Bearer ' + token)
   assert.equal(requests[0].body, null)
   assert.deepEqual(await requests[1].json(), { title: 'Playtest · idea', body: '    ' + secret })
-  assert.deepEqual(board([item], owner, new Map(), a).cards, [])
-  const output = refresh(state, [item], owner)!.get('board.json')!
-  assert.deepEqual(JSON.parse(output), { version: 1, buildId: 'A', cards: [ready] })
-  for (const value of [token, secret, code, 'exclude-']) assert.ok(!output.includes(value))
+  const output = await new BoardReader().open(async () => Response.json([item]))
+  assert.deepEqual(output, view)
+  for (const value of [secret, code, token, 'exclude-'])
+    assert.ok(!JSON.stringify(output).includes(value))
 })
 
 test('a bug report needs an expectation and keeps all player text indented', async () => {
@@ -270,164 +245,190 @@ test('a double tap sends once and late success preserves newer text', async () =
   assert.equal(form.text, '')
 })
 
-test('edits invalidate the card, reapproval needs the exact reviewed line and an authorized actor', () => {
-  for (const changed of [
-    line.replace('Blue', 'Red'),
-    line.replace('garden', 'pond'),
-    line.replace('ready', 'planned'),
-  ]) {
-    const edit = issue(changed)
-    assert.deepEqual(board([edit], owner, approved, a).cards, [])
-    assert.throws(() => approve(approved, owner, dispatch, edit, line))
-    assert.throws(() => approve(approved, owner, { ...dispatch, actor: 7 }, edit, changed))
-    const next = approve(approved, owner, dispatch, edit, changed)
-    const cards = board([edit], owner, next, a).cards
-    assert.equal(cards.length, 1)
-    assert.equal(cards[0].status, changed.startsWith('ready') ? 'building' : 'planned')
-    assert.equal(cards[0].released, undefined)
-    assert.deepEqual(board([item], owner, next, a).cards, [])
+test('a throttled GitHub 403 on either inbox call keeps the draft and gives the wait message', async () => {
+  for (const leg of ['GET', 'POST'])
+    for (const [name, value] of [
+      ['x-ratelimit-remaining', '0'],
+      ['retry-after', '120'],
+      ['x-ratelimit-remaining', '95'],
+    ]) {
+      const form = new Composer()
+      form.edit(secret)
+      const calls: string[] = []
+      const result = await form.press(() =>
+        submit(req, cfg, async (r) => {
+          calls.push(r.method)
+          if (r.method === leg)
+            return new Response(secret, { status: 403, headers: { [name]: value } })
+          return info()
+        }),
+      )
+      assert.equal(result, value === '95' ? 'unavailable' : 'slow')
+      assert.deepEqual(calls, leg === 'GET' ? ['GET'] : ['GET', 'POST'])
+      assert.equal(form.text, secret)
+    }
+})
+
+test('one anonymous public read serves both views and concurrent opens, no credentials or link traversal', async () => {
+  const reader = new BoardReader()
+  const requests: Request[] = []
+  const send = async (r: Request) => {
+    requests.push(r)
+    return Response.json([item], { headers: { link: '<https://elsewhere.example/>; rel="next"' } })
   }
-  // Changes outside the player fields cannot publish discussion or alter approval.
-  assert.deepEqual(board([{ ...item, body: item.body + 'more notes' }], owner, approved, a).cards, [
-    ready,
-  ])
-})
-
-test('only fresh owner dispatches from master can approve or revoke a card', () => {
-  for (const run of [
-    { ...dispatch, actor: 7 },
-    { ...dispatch, attempt: 2 },
-    { ...dispatch, ref: 'refs/heads/demo' },
-  ]) {
-    assert.throws(() => approve(new Map(), owner, run, item, line))
-    assert.throws(() => revoke(approved, owner, run, item.id))
-  }
-  const revoked = revoke(approved, owner, dispatch, item.id)
-  assert.deepEqual(board([item], owner, revoked, a).cards, [])
-  assert.deepEqual(board([item], owner, approved, a).cards, [ready])
-})
-
-test('invalid cards, copied approvals, pull requests, missing labels and non-owner issues stay out', () => {
-  for (const bad of [
-    { ...item, id: 80 },
-    { ...item, labels: [] },
-    { ...item, user: { id: 5 } },
-    { ...item, pull_request: {} },
-    { ...item, body: item.body + marker },
-    { ...item, body: null },
-  ]) {
-    assert.deepEqual(board([bad], owner, approved, a).cards, [])
-  }
-  for (const text of [
-    '{"title":"T","summary":"First","summary":"Last","status":"ready"}',
-    '{"title":"T","summary":"Text","status":"idea","status":"ready"}',
-    'ready | T | First | Second',
-    'idea | ready | T | Text',
-    'idea | T | First\nSecond',
-    'done | T | Text',
-    'idea | | Text',
-    'idea | T | ',
-    'idea | ' + 'x'.repeat(61) + ' | Text',
-    'idea | T | ' + 'x'.repeat(181),
-  ]) {
-    // Even a matching record cannot turn a malformed line into a card.
-    assert.throws(() => approve(approved, owner, dispatch, issue(text), text.trim()))
-    assert.deepEqual(board([issue(text)], owner, new Map([[item.id, text.trim()]]), a).cards, [])
-  }
-})
-
-test('equal cards on different builds prompt the open game in both directions across rollback', () => {
-  const first = board([item], owner, approved, a),
-    second = board([item], owner, approved, b)
-  assert.deepEqual(first.cards, second.cards)
-  assert.notEqual(first.buildId, second.buildId)
-  assert.deepEqual(display('A', first), { view: 'board', cards: [ready] })
-  assert.deepEqual(display('A', second), { view: 'save-and-reopen', cards: [] })
-  assert.deepEqual(display('B', first), { view: 'save-and-reopen', cards: [] })
-  assert.equal(display('A', first).view, 'board')
-  assert.equal(display('A', { ...first, buildId: '' }).view, 'unavailable')
-  const older = board([item], owner, approved, { ...a, released: new Map() })
-  assert.equal(older.cards[0].status, 'building')
-  assert.equal(older.cards[0].released, undefined)
-})
-
-test('running refresh, queued manual release and burst of edits preserve the release and read fresh state', () => {
-  const store = { current: state }
-  const queue = new PagesQueue(store)
-  let issues = [item],
-    reads = 0
-  const read = () => {
-    reads++
-    return { issues, owner }
-  }
-  queue.request({ kind: 'refresh' })
-  const initial = queue.start(read)
-  assert.ok(initial?.kind === 'refresh')
-  assert.equal(initial.files?.get('game.js'), 'game-A')
-  queue.request({ kind: 'release', buildId: 'B' })
-  for (let n = 0; n < 200; n++) queue.request({ kind: 'refresh' })
-  assert.throws(() => queue.start(read), /busy/)
-  queue.finish()
-  assert.deepEqual(queue.start(read), { kind: 'release', buildId: 'B' })
-  assert.equal(reads, 1)
-  assert.equal(store.current.paused, true)
-  issues = [{ ...item, labels: [] }]
-  queue.finish(b)
-  const final = queue.start(read)
-  assert.ok(final?.kind === 'refresh')
-  assert.equal(reads, 2)
-  assert.deepEqual(JSON.parse(final.files!.get('board.json')!), {
-    version: 1,
-    buildId: 'B',
-    cards: [],
-  })
-  for (const [name, bytes] of b.files) assert.equal(final.files!.get(name), bytes)
-  assert.equal(b.files.has('board.json'), false)
-  queue.finish()
-  assert.equal(queue.start(read), undefined)
-})
-
-test('interrupted release blocks a stale but internally valid snapshot until explicitly recovered', () => {
-  const store = { current: state }
-  const queue = new PagesQueue(store)
-  const read = () => ({ issues: [item], owner })
-  queue.request({ kind: 'release', buildId: 'B' })
-  assert.equal(queue.start(read)?.kind, 'release')
-  // Lose the entire runner after B might have gone live. A still hashes correctly.
-  const retry = new PagesQueue(store)
-  assert.equal(store.current.active, a)
-  retry.request({ kind: 'refresh' })
-  assert.deepEqual(retry.start(read), { kind: 'refresh', files: undefined })
-  retry.finish()
-  assert.equal(refresh(store.current, [item], owner), undefined)
-  retry.request({ kind: 'release', buildId: 'B' })
-  retry.start(read)
-  assert.throws(() => retry.finish(a), /Wrong release/)
-  assert.ok(store.current.paused)
-  retry.request({ kind: 'release', buildId: 'B' })
-  retry.start(read)
-  retry.finish(b)
-  const restored = retry.start(read)
-  assert.ok(restored?.kind === 'refresh')
-  assert.equal(restored.files?.get('game.js'), 'game-B')
-  assert.throws(() => refresh({ ...state, active: undefined }, [item], owner))
-  assert.throws(() => refresh({ ...state, active: { ...b, files: a.files } }, [item], owner))
-})
-
-test('incomplete issue scans publish nothing and release the lock for the next job', () => {
-  const queue = new PagesQueue({ current: state })
-  queue.request({ kind: 'refresh' })
-  queue.request({ kind: 'release', buildId: 'B' })
-  assert.throws(
-    () =>
-      queue.start(() => {
-        throw Error('Missing page')
-      }),
-    /Missing page/,
+  const [ideas, news] = await Promise.all([reader.open(send), reader.open(send)])
+  assert.deepEqual(ideas, { ...view, more: true })
+  assert.deepEqual(news, ideas)
+  assert.equal(requests.length, 1)
+  const [r] = requests
+  assert.equal(r.method, 'GET')
+  const url = new URL(r.url)
+  assert.equal(
+    url.origin + url.pathname,
+    'https://api.github.com/repos/theseventhwave/mycraft/issues',
   )
-  const read = () => ({ issues: [item], owner })
-  assert.equal(queue.start(read)?.kind, 'release')
-  queue.finish()
-  queue.request({ kind: 'refresh' })
-  assert.deepEqual(queue.start(read), { kind: 'refresh', files: undefined })
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    state: 'all',
+    labels: 'player-visible',
+    per_page: '100',
+    sort: 'updated',
+    direction: 'desc',
+  })
+  assert.equal(r.credentials, 'omit')
+  assert.equal(r.redirect, 'error')
+  assert.equal(r.referrerPolicy, 'no-referrer')
+  assert.equal(r.body, null)
+  assert.deepEqual([...r.headers], [])
+})
+
+test('curator edits and label changes appear on the next fresh read with no approval or deployment', async () => {
+  const reader = new BoardReader()
+  let time = 0,
+    calls = 0
+  let rows = [item]
+  const open = () =>
+    reader.open(
+      async () => {
+        calls++
+        return Response.json(rows)
+      },
+      () => time,
+    )
+  const interval = 600_000
+  assert.deepEqual(await open(), view)
+  rows = [issue(line.replace('garden', 'yard'), 'building')]
+  time += interval - 1
+  assert.deepEqual(await open(), view)
+  assert.equal(calls, 1)
+  time++
+  const revised = { ...card, status: 'building', summary: 'Grow blue flowers in your yard.' }
+  assert.deepEqual(await open(), { ...view, cards: [revised] })
+  time += interval
+  rows = [] // Removing or renaming the visibility label empties the filtered response.
+  assert.deepEqual(await open(), empty)
+  assert.equal(calls, 3)
+})
+
+test('public issue metadata, comments, outside authors, PRs and ambiguous cards cannot supply text', () => {
+  for (const bad of [
+    null,
+    3,
+    {},
+    { ...item, user: null },
+    { ...item, user: { id: 7 } },
+    { ...item, pull_request: {} },
+    { ...item, labels: null },
+    { ...item, labels: [null] },
+    { ...item, labels: [{ name: 'planned' }] },
+    { ...item, labels: [{ name: 'player-visible' }] },
+    { ...item, labels: [...item.labels, { name: 'released' }] },
+    { ...item, body: null },
+    { ...item, body: item.body + marker },
+    { ...item, body: 'unmarked' },
+    issue(line, 'future'),
+    issue('Title | First | Last'),
+    issue('Title | A\nB'),
+    issue(' | Blank'),
+    issue('Title | '),
+    issue('x'.repeat(61) + ' | Text'),
+    issue('Title | ' + 'x'.repeat(181)),
+  ])
+    assert.deepEqual(board([bad, item]), view)
+  assert.deepEqual(board([]), empty)
+})
+
+test('only a manual released label means ready, recent closed releases fill What’s new', () => {
+  const close = (i: number) => ({
+    ...issue('Card ' + i + ' | Text', 'released'),
+    number: i,
+    state: 'closed',
+    closed_at: '2026-10-0' + i + 'T12:00:00Z',
+  })
+  const cards = [1, 5, 2, 7, 3, 4, 6].map(close)
+  const feed = board([
+    { ...item, state: 'closed', closed_at: '2026-11-02T12:00:00Z' },
+    issue(line, 'released'),
+    ...cards,
+  ])
+  assert.ok(feed.kind === 'board')
+  assert.equal(feed.cards[0].status, 'planned')
+  assert.equal(feed.cards[1].status, 'released')
+  assert.deepEqual(
+    feed.news.map((c) => c.title),
+    [7, 6, 5, 4, 3].map((n) => 'Card ' + n),
+  )
+  assert.deepEqual(board([issue(line, 'building')]), {
+    ...view,
+    cards: [{ ...card, status: 'building' }],
+  })
+})
+
+test('malformed or offline reads expire old results and recover on a later visit', async () => {
+  for (const invalid of [
+    null,
+    { version: 1, buildId: 'A' },
+    { cards: [] },
+    [null],
+    [{ ...item, body: [] }],
+    Array(101).fill(item),
+  ]) {
+    assert.deepEqual(board(invalid), { kind: 'unavailable' })
+  }
+  for (const fail of [
+    async () => new Response('broken'),
+    async () => new Response(null, { status: 503 }),
+    async () => {
+      throw Error('offline')
+    },
+  ]) {
+    const reader = new BoardReader()
+    const success = async () => Response.json([item])
+    assert.deepEqual(await reader.open(success, () => 0), view)
+    assert.deepEqual(await reader.open(fail, () => 600_000), { kind: 'unavailable' })
+    assert.deepEqual(await reader.open(success, () => 600_001), { kind: 'unavailable' })
+    assert.deepEqual(await reader.open(success, () => 660_000), view)
+  }
+})
+
+test('the board respects rate-limit reset and retry headers without polling', async () => {
+  for (const status of [403, 429]) {
+    const reader = new BoardReader()
+    let calls = 0
+    const send = async () =>
+      ++calls === 1
+        ? new Response(secret, {
+            status,
+            headers: {
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': '130',
+              'retry-after': '120',
+            },
+          })
+        : Response.json([])
+    for (const when of [0, 60_000, 120_000, 129_999])
+      assert.deepEqual(await reader.open(send, () => when), { kind: 'slow' })
+    assert.equal(calls, 1)
+    assert.deepEqual(await reader.open(send, () => 130_000), empty)
+    assert.equal(calls, 2)
+  }
 })
