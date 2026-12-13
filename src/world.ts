@@ -70,6 +70,9 @@ export class Terrain {
     return [0.5, Math.max(SEA, this.height(0, 0)) + 1, 0.5]
   }
   generate(cx: number, cz: number, edits: Edit[] = []) {
+    return this.generateChunk(cx, cz, edits).cells
+  }
+  generateChunk(cx: number, cz: number, edits: Edit[] = []) {
     const a = new Uint8Array(LAYER * HEIGHT)
     const ox = cx * SIZE,
       oz = cz * SIZE
@@ -152,8 +155,11 @@ export class Terrain {
       ])
         put(x, this.height(x, z) + 1, z, id)
     }
+    // Untouched chunks only need one array. Edited chunks retain the
+    // generated terrain so drainage can discard redundant overrides.
+    const original = edits.length ? a.slice() : undefined
     for (const e of edits) put(...e)
-    return a
+    return { cells: a, original }
   }
 }
 // A little lakeside lodge just for the title scene.
@@ -203,14 +209,29 @@ export class Changes {
   private dirty = new Map<string, Edit>()
 
   record(edit: Edit, loaded = false) {
+    this.update(edit, loaded, false)
+  }
+
+  write(edit: Edit, original: number) {
+    // Air over a mined block or a washed-away plant is a real edit.
+    this.update(edit, false, edit[3] === B.AIR && original === B.AIR)
+  }
+
+  private update(edit: Edit, loaded: boolean, remove: boolean) {
     const [x, y, z] = edit
     const id = [x, y, z].join(',')
-    this.all.set(id, edit)
+    if (remove) this.all.delete(id)
+    else this.all.set(id, edit)
     if (!loaded) this.dirty.set(key(chunk(x), chunk(z)), edit)
     for (let i = chunk(x - 1); i <= chunk(x + 1); i++) {
       for (let j = chunk(z - 1); j <= chunk(z + 1); j++) {
         const k = key(i, j)
         let region = this.regions.get(k)
+        if (remove) {
+          region?.delete(id)
+          if (!region?.size) this.regions.delete(k)
+          continue
+        }
         if (!region) this.regions.set(k, (region = new Map()))
         region.set(id, edit)
       }

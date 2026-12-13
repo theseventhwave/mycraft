@@ -1,13 +1,14 @@
 import { chunk, key, type Changes, type Edit } from './world.ts'
+import type { Water, Cell } from './water.ts'
 import type { Save } from './save.ts'
 
-type Header = Omit<Save, 'edits'>
+type Header = Omit<Save, 'edits' | 'water' | 'channels'>
 type Stored = Header & { revision: number }
 export class Conflict extends Error {}
 export class UpgradeBlocked extends Error {}
 
-function partition(edits: Edit[]) {
-  const chunks = new Map<string, Edit[]>()
+function partition<T extends Edit | Cell>(edits: T[]) {
+  const chunks = new Map<string, T[]>()
   for (const edit of edits) {
     const k = key(chunk(edit[0]), chunk(edit[2]))
     let entries = chunks.get(k)
@@ -17,31 +18,44 @@ function partition(edits: Edit[]) {
   return chunks
 }
 
-function writeChunks(tx: IDBTransaction, id: string, chunks: Map<string, Edit[]>) {
-  const store = tx.objectStore('chunks')
-  for (const [k, edits] of chunks) store.put(edits, [id, k])
+function writeChunks(
+  tx: IDBTransaction,
+  storeName: 'chunks' | 'water' | 'channels',
+  id: string,
+  chunks: Map<string, Edit[]> | Map<string, Cell[]>,
+) {
+  const store = tx.objectStore(storeName)
+  for (const [k, values] of chunks) {
+    if (values.length) store.put(values, [id, k])
+    else store.delete([id, k])
+  }
 }
 
 let connection: Promise<IDBDatabase> | undefined
 function database() {
   return (connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('mycraft-v1', 2)
+    const req = indexedDB.open('mycraft-v1', 4)
     req.onupgradeneeded = ({ oldVersion }) => {
       const db = req.result
-      db.createObjectStore('chunks')
+      if (oldVersion < 2) db.createObjectStore('chunks')
+      db.createObjectStore('channels')
+      if (oldVersion >= 3) return
+      db.createObjectStore('water')
       if (!oldVersion) {
         db.createObjectStore('worlds', { keyPath: 'id' })
         return
       }
-      // Upgrade existing flat saves atomically. Portable files stay at version 1.
+      // v1 held the edits in the header. v2 had chunked edits and could
+      // contain pending water from the preview. Preserve existing revisions.
       const tx = req.transaction!
       const cursor = tx.objectStore('worlds').openCursor()
       cursor.onsuccess = () => {
         const row = cursor.result
         if (!row) return
-        const { edits, ...header } = row.value as Save
-        writeChunks(tx, header.id, partition(edits))
-        row.update({ ...header, revision: 1 })
+        const { edits, water, revision = 1, ...header } = row.value as Save & { revision?: number }
+        if (oldVersion === 1) writeChunks(tx, 'chunks', header.id, partition(edits))
+        if (water) writeChunks(tx, 'water', header.id, partition(water))
+        if (oldVersion === 1 || water) row.update({ ...header, revision })
         row.continue()
       }
     }
@@ -81,21 +95,30 @@ export async function list(): Promise<Stored[]> {
 }
 
 export async function load(id: string) {
-  const tx = (await database()).transaction(['worlds', 'chunks'])
+  const tx = (await database()).transaction(['worlds', 'chunks', 'water', 'channels'])
   const header = tx.objectStore('worlds').get(id)
   const range = IDBKeyRange.bound([id], [id, []])
   const chunks = tx.objectStore('chunks').getAll(range)
+  const water = tx.objectStore('water').getAll(range)
+  const channels = tx.objectStore('channels').getAll(range)
   await complete(tx)
   const { revision, ...info } = header.result as Stored
-  const world: Save = { ...info, edits: chunks.result.flat() }
+  const world: Save = {
+    ...info,
+    edits: chunks.result.flat(),
+    water: water.result.flat(),
+    channels: channels.result.flat(),
+  }
   return { world, revision }
 }
 
 export async function insert(world: Save) {
-  const { edits, ...header } = world
-  const tx = (await database()).transaction(['worlds', 'chunks'], 'readwrite')
+  const { edits, water, channels, ...header } = world
+  const tx = (await database()).transaction(['worlds', 'chunks', 'water', 'channels'], 'readwrite')
   tx.objectStore('worlds').add({ ...header, revision: 1 })
-  writeChunks(tx, world.id, partition(edits))
+  writeChunks(tx, 'chunks', world.id, partition(edits))
+  if (water) writeChunks(tx, 'water', world.id, partition(water))
+  if (channels) writeChunks(tx, 'channels', world.id, partition(channels))
   await complete(tx)
 }
 
@@ -108,19 +131,27 @@ export class Writer {
     this.revision = revision
   }
 
-  save(world: Save, changes: Changes) {
-    const operation = this.tail.then(() => this.commit(world, changes))
+  save(world: Save, changes: Changes, water: Water) {
+    const operation = this.tail.then(() => this.commit(world, changes, water))
     this.tail = operation.catch(() => {})
     return operation
   }
-  private async commit(world: Save, changes: Changes) {
+  private async commit(world: Save, changes: Changes, water: Water) {
     const db = await database()
     // The revision read can wait behind another tab. Freeze the mutable
     // header fields in the same turn as the chunk snapshot.
-    const { edits: _, player, bar, ...info } = world
-    const header: Header = { ...info, player: { ...player }, bar: [...bar], updated: Date.now() }
+    const { edits: _, water: _water, channels: _channels, player, bar, ...info } = world
+    const flow = water.pending()
+    const header: Header = {
+      ...info,
+      version: 2,
+      operations: flow.operations,
+      player: { ...player },
+      bar: [...bar],
+      updated: Date.now(),
+    }
     const pending = changes.pending()
-    const tx = db.transaction(['worlds', 'chunks'], 'readwrite')
+    const tx = db.transaction(['worlds', 'chunks', 'water', 'channels'], 'readwrite')
     const store = tx.objectStore('worlds')
     const previous = store.get(header.id)
     let stale = false
@@ -130,12 +161,15 @@ export class Writer {
         return
       }
       store.put({ ...header, revision: this.revision + 1 })
-      writeChunks(tx, header.id, pending.chunks)
+      writeChunks(tx, 'chunks', header.id, pending.chunks)
+      writeChunks(tx, 'water', header.id, flow.chunks)
+      writeChunks(tx, 'channels', header.id, flow.channels)
     }
     await complete(tx)
     if (stale) throw new Conflict()
     this.revision++
     pending.committed()
+    flow.committed()
     world.updated = header.updated
   }
 }

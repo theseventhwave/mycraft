@@ -6,7 +6,15 @@ import { icons } from './art.ts'
 import { blocks, WATER } from './blocks.ts'
 import { camera, renderer, draw, Landscape, highlight, burst } from './view.ts'
 import { Movement, pick, intersects } from './player.ts'
-import { create, parseSave, InvalidImport, shareable, limit, type Save } from './save.ts'
+import {
+  create,
+  parseSave,
+  previewCopy,
+  InvalidImport,
+  shareable,
+  limit,
+  type Save,
+} from './save.ts'
 
 import { Writer, Conflict, UpgradeBlocked, load, list, insert } from './storage.ts'
 
@@ -214,7 +222,16 @@ async function worlds() {
       play.onclick = async () => {
         try {
           const { world, revision } = await load(s.id)
-          if (el.isConnected) start(world, revision)
+          // Preview flow lacked source permissions. Migrate a copy and
+          // leave the original IndexedDB record available for export.
+          const copy = previewCopy(world)
+          if (copy) {
+            await insert(copy)
+            if (el.isConnected) {
+              start(copy, 1)
+              toast('Opened an upgraded copy. The original world is still in My Worlds.')
+            }
+          } else if (el.isConnected) start(world, revision)
         } catch {
           toast('Could not open this world.')
         }
@@ -342,7 +359,7 @@ function inventory() {
   click('back', resume)
 }
 function snapshot() {
-  return { ...world!, edits: land.edits.snapshot() }
+  return { ...world!, edits: land.edits.snapshot(), ...land.water.checkpoint() }
 }
 function conflict() {
   panel(
@@ -380,7 +397,7 @@ async function persist() {
   if (!world || mode === 'conflict') return false
   const active = writer
   try {
-    await active.save(world, land.edits)
+    await active.save(world, land.edits, land.water)
     return true
   } catch (error) {
     if (active === writer && world) {
@@ -423,8 +440,12 @@ function pause() {
 function start(s: Save, revision = 0) {
   writer = new Writer(revision)
   land.dispose()
-  land = new Landscape(s.seed, false, s.edits)
+  land = new Landscape(s.seed, false, s.edits, s)
   world = s
+  s.version = 2
+  delete s.channels
+  delete s.operations
+  delete s.water
   s.edits = [] // Landscape now owns the live edits.
   moves.velocity = 0
   moves.clear()
@@ -549,6 +570,7 @@ function frame(now: number) {
   look.update(dt)
   const p = world.player
   land.stream(p.x, p.z, distance)
+  land.updateWater(dt)
   if (land.chunks.size >= 9) {
     moves.update(land, p, dt)
     world.time = (world.time + dt / 900) % 1
