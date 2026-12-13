@@ -1,6 +1,6 @@
-import { FLOW, WATER, isFlow, isWater } from './blocks.ts'
+import { AIR, FLOW, WATER, isFlow, isWater } from './blocks.ts'
 import { Batch, coords, inside, pos, type Cell } from './water-solve.ts'
-import { Changes, Terrain, chunk, index, key, type Edit } from './world.ts'
+import { Terrain, chunk, index, key, type Edit } from './world.ts'
 import type { Save } from './save.ts'
 
 // Portable files are untrusted. Reconstruct the committed state *before*
@@ -11,11 +11,11 @@ export function verifyWater(save: Save, maxTerrainReads = 4096) {
   const ledger = new Map<number, number>()
   if (!save.channels?.length && !save.operations?.length && !save.edits.some((e) => e[3] >= 239))
     return
-  const edits = new Changes()
+  const edits = new Map<number, number>()
   for (const [x, y, z, id] of save.edits) {
     const value = legacy && id === 239 ? FLOW : id
     if (isFlow(value)) flow.add(pos(x, y, z))
-    edits.record([x, y, z, value], true)
+    edits.set(pos(x, y, z), value)
   }
   const ops = save.operations ?? []
   for (const [x, y, z, before] of ops) if (isFlow(before)) flow.add(pos(x, y, z))
@@ -26,8 +26,14 @@ export function verifyWater(save: Save, maxTerrainReads = 4096) {
   }
   const terrain = new Terrain(save.seed)
   const cache = new Map<string, Uint8Array>()
-  let reads = 0
+  // Keep the immutable base for each portable-file owner until verification
+  // finishes. Omit empty sky and store edits separately so a high waterfall
+  // doesn't force us to cache all 80 layers. Uncapped local preview upgrades
+  // still evict chunks to bound memory.
+  const local = maxTerrainReads === Infinity
   const read = (p: number) => {
+    const edited = edits.get(p)
+    if (edited !== undefined) return edited
     const [x, y, z] = coords(p)
     if (!inside(x, y, z)) return -1
     const cx = chunk(x),
@@ -35,12 +41,15 @@ export function verifyWater(save: Save, maxTerrainReads = 4096) {
       k = key(cx, cz)
     let cells = cache.get(k)
     if (!cells) {
-      if (++reads > maxTerrainReads) throw Error('Too many water terrain reads')
-      cells = terrain.generate(cx, cz, edits.forChunk(cx, cz))
-      if (cache.size >= 64) cache.delete(cache.keys().next().value!)
+      if (cache.size >= maxTerrainReads) throw Error('Too many water terrain reads')
+      const base = terrain.generate(cx, cz)
+      let end = base.length
+      while (end && base[end - 1] === AIR) end--
+      cells = base.slice(0, end)
+      if (local && cache.size >= 64) cache.delete(cache.keys().next().value!)
       cache.set(k, cells)
     }
-    return cells[index(x & 15, y, z & 15)]
+    return cells[index(x & 15, y, z & 15)] ?? AIR
   }
   const batch = new Batch(read, (p) => ledger.get(p) ?? 0)
   for (const _ of batch.rewind(ops)) {
@@ -66,13 +75,10 @@ export function verifyWater(save: Save, maxTerrainReads = 4096) {
   if (legacy) {
     // Retain only supplied preview flow. Never infer an outlet from a
     // pending coordinate. Original preview files remain independently usable.
-    for (const p of flow) {
-      const [x, y, z] = coords(p)
-      edits.record([x, y, z, batch.get(p)], true)
-    }
+    for (const p of flow) edits.set(p, batch.get(p))
     const channels: Edit[] = []
     for (const [p, word] of batch.channels) if (word) channels.push([...coords(p), word])
-    save.edits = edits.snapshot()
+    save.edits = Array.from(edits, ([p, id]): Edit => [...coords(p), id])
     save.water = Array.from(batch.waiting, coords)
     save.channels = channels
     save.operations = []

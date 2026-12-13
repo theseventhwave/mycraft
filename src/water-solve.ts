@@ -247,9 +247,14 @@ export class Batch {
     // In a pristine lake a cut changes only its immediate neighbours
     // and the stack resting on it. Avoid proving an untouched sea floor.
     this.touched.add(p)
+    // A dry-to-dry edit cannot affect water directly below it. Only a
+    // wet cell can supply a fall, and containment never depends on a roof.
+    // Still check side walls, the bed above and any displaced water.
+    const dry = !isWater(before) && !isWater(after)
     for (let level = p; ; level += Y) {
       yield
       for (const delta of steps) {
+        if (dry && level === p && delta === -Y) continue
         const q = level + delta,
           id = this.get(q)
         if (isFlow(id)) {

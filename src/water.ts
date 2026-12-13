@@ -55,6 +55,7 @@ export class Water {
   private channels: Regions<Edit>
   private operations: Operation[]
   private remote = new Map<string, Section>()
+  private generated = false
   private job?: Generator<void, () => Edit[]>
 
   constructor({ water, channels, operations = [] }: WaterState = {}) {
@@ -132,7 +133,10 @@ export class Water {
       const cx = chunk(x),
         cz = chunk(z),
         k = key(cx, cz)
-      return chunks.get(k) ?? this.remote.get(k) ?? this.remember(k, read(cx, cz))
+      const cached = chunks.get(k) ?? this.remote.get(k)
+      if (cached) return cached
+      this.generated = true
+      return this.remember(k, read(cx, cz))
     }
     const material = (p: number) => {
       const [x, y, z] = coords(p)
@@ -204,7 +208,11 @@ export class Water {
         this.job = undefined
         return next.value()
       }
-      if ((i & 31) === 31 && performance.now() >= deadline) break
+      // A single cold terrain read can consume the remaining frame budget.
+      if (this.generated || (i & 31) === 31) {
+        this.generated = false
+        if (performance.now() >= deadline) break
+      }
     }
     return []
   }

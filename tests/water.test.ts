@@ -27,6 +27,7 @@ import {
   type Edit,
 } from '../src/world.ts'
 import { create, parseSave } from '../src/save.ts'
+import { verifyWater } from '../src/water-import.ts'
 import { mesh, MeshQueue, underwater } from '../src/mesh.ts'
 
 // Exercise padded chunks with real generation, loading and edit snapshots.
@@ -351,6 +352,26 @@ test('drainage prunes generated air on both sides of a seam and persists empty c
   copy.write([0, 20, 15, FLOW])
   copy.write([0, 20, 15, AIR])
   assert.deepEqual(copy.edits.snapshot(), [[0, 20, 15, AIR]])
+})
+
+test('roof edits above the Lake150 mountain stream leave no backlog or delayed waves', () => {
+  const r = new Rig()
+  for (let x = -8; x <= 4; x++) for (let z = -11; z <= 1; z++) r.load(x, z)
+  r.set(-28, 59, -74, WATER)
+  r.settle(3000)
+  assert.ok(isFlow(r.get(-27, 59, -74)))
+  const before = r.water.checkpoint()
+  // A separate new waterfall must advance even while the player builds.
+  r.set(8, 79, 8, WATER)
+  for (let i = 0; i < 10; i++) {
+    r.set(-27, 60, -74, i % 2 ? AIR : STONE)
+    r.tick(4096)
+    assert.ok(!r.water.busy)
+    assert.equal(r.get(8, 78 - i, 8), FLOW)
+  }
+  r.set(8, 79, 8, AIR)
+  r.tick(4096)
+  assert.deepEqual(r.water.checkpoint(), before)
 })
 
 test('the Lake150 mountain drains without thousands of redundant air edits', () => {
@@ -833,6 +854,89 @@ test('a distant wall changes the first cold mesh and fog on both sides of a seam
       assert.ok(corners > 0)
     }
   }
+})
+
+test('interleaved mid-flow exports round-trip using one terrain generation per chunk', () => {
+  const r = new Rig()
+  for (let x = -4; x <= 4; x++)
+    for (let z = -4; z <= 4; z++) {
+      r.load(x, z)
+      r.set(16 * x + 8, 79, 16 * z + 8, WATER)
+    }
+  for (let i = 0; i < 10; i++) r.tick()
+  const copy = r.reload()
+  assert.deepEqual(copy.water.checkpoint(), r.water.checkpoint())
+  const save = {
+    ...create('Water', 'Lake150'),
+    version: 2 as const,
+    edits: r.edits.snapshot(),
+    ...r.water.checkpoint(),
+  }
+  verifyWater(save, 81)
+  assert.throws(() => verifyWater(save, 80), /Too many water terrain reads/)
+  save.edits.sort((a, b) => a[0] - b[0] || a[2] - b[2])
+  save.channels.reverse()
+  verifyWater(save, 81)
+  for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) copy.load(x, z)
+  assert.equal(r.tick(), 81)
+  assert.equal(copy.tick(), 81)
+  assert.deepEqual(copy.water.checkpoint(), r.water.checkpoint())
+  assert.deepEqual(copy.edits.snapshot(), r.edits.snapshot())
+})
+
+test('cold rim reads check the frame deadline before preparing more donors', (t) => {
+  const r = new Rig()
+  for (let x = -10; x <= 10; x++)
+    for (let z = -10; z <= 10; z++) if (x * x + z * z <= 100) r.load(x, z)
+  const water: Cell[] = [],
+    channels: Edit[] = []
+  for (let cx = -9; cx <= 9; cx++)
+    for (const sign of [-1, 1]) {
+      const cz = sign * Math.floor(Math.sqrt(100 - cx * cx))
+      const x = 16 * cx + 8,
+        z = 16 * cz + (sign > 0 ? 15 : 0)
+      r.write([x, 69, z, STONE])
+      r.write([x, 70, z, WATER])
+      water.push([x, 70, z])
+      channels.push([x, 70, z, 31])
+    }
+  const setup = () => {
+    const w = new Water({ water, channels })
+    for (const k of r.chunks.keys()) {
+      const [x, z] = k.split(',').map(Number)
+      w.loaded(x, z)
+    }
+    return w
+  }
+  // Deterministic clock. The first cold read uses up the whole frame.
+  let now = 0,
+    calls = 0
+  t.mock.method(performance, 'now', () => now)
+  const read = (x: number, z: number) => {
+    calls++
+    now += 3
+    return r.terrain.generateChunk(x, z, r.edits.forChunk(x, z))
+  }
+  const w = setup(),
+    writes: Edit[] = []
+  const step = () => w.step(r.chunks, read, (e) => writes.push(e), 4096, now + 3)
+  const initial = w.checkpoint()
+  assert.deepEqual(step(), [])
+  assert.equal(calls, 1)
+  assert.ok(w.busy)
+  for (let i = 0; w.busy; i++) {
+    assert.ok(i < 150)
+    assert.deepEqual(writes, [])
+    assert.deepEqual(w.checkpoint(), initial)
+    step()
+  }
+  const control = setup()
+  assert.ok(writes.length > 0)
+  assert.deepEqual(
+    writes,
+    control.step(r.chunks, read, () => {}),
+  )
+  assert.deepEqual(w.checkpoint(), control.checkpoint())
 })
 
 test('water import rejects contradictory surfaces, permissions, queued edits and illegal bytes', () => {
