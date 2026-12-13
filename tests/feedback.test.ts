@@ -465,7 +465,7 @@ test('valid exclusions alone make an empty board with normal cache lifetime', as
 })
 
 const draft = { category: 'idea' as const, description: secret, expected: '' }
-test('restore warns during or after uncertain sends, discard and success clear that draft', async () => {
+function sharedTab() {
   const data = new Map<string, string>()
   const restore = () =>
     new Composer(() => ({
@@ -477,6 +477,53 @@ test('restore warns during or after uncertain sends, discard and success clear t
         data.delete(k)
       },
     }))
+  return { data, restore }
+}
+
+test('stale pages cannot send, replace or erase the current draft, even with identical text', async () => {
+  for (const result of ['sent', 'locked', 'uncertain'] as const) {
+    const { restore, data } = sharedTab()
+    const original = restore()
+    original.edit(draft)
+    const pending = original.press(async () => result)
+    const stale = restore()
+    const next = restore()
+    next.discard()
+    next.edit(draft)
+    await next.press(async () => 'uncertain')
+    const saved = [...data]
+    await pending
+    assert.deepEqual([...data], saved)
+    assert.equal(await stale.press(async () => assert.fail('stale send')), 'ignored')
+    stale.edit({ ...draft, description: 'outdated' })
+    stale.discard()
+    assert.deepEqual([...data], saved)
+  }
+})
+
+test('navigation detaches an old receipt and a retry warning survives undo, blank text and reload', async () => {
+  const { restore } = sharedTab()
+  const original = restore()
+  original.edit(draft)
+  const pending = original.press(async () => 'sent')
+  original.detach()
+  await pending
+  const current = restore()
+  assert.deepEqual(current.draft, draft)
+  assert.equal(current.possible, true)
+  for (const description of [secret + '!', secret, '', secret + ' ']) {
+    current.edit({ ...draft, description })
+    assert.equal(restore().possible, true)
+  }
+  await current.press(async () => 'unavailable')
+  assert.equal(restore().possible, true)
+  await current.press(async () => 'sent')
+  assert.equal(restore().possible, false)
+  assert.equal(restore().draft.description, '')
+})
+
+test('restore warns during or after uncertain sends, discard and success clear that draft', async () => {
+  const { data, restore } = sharedTab()
   const form = restore()
   form.edit(draft)
   assert.deepEqual(restore().draft, draft)

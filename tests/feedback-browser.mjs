@@ -1,6 +1,6 @@
 // Two loopback origins exercise real browser preflights and POST replies.
 // Both GitHub transports use fixtures. No real token or pointer lock.
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { createServer as vite } from 'vite'
@@ -11,7 +11,11 @@ const inbox = { owner: 'fixture', name: 'private', id: 42, ownerId: 9 }
 const writes = [],
   methods = [],
   errors = []
-let origin, endpoint, hold
+let origin,
+  endpoint,
+  hold,
+  refuse = false
+const useWebKit = process.argv.includes('--webkit')
 const server = createServer(async (req, res) => {
   methods.push(req.method)
   const request = new Request(endpoint, {
@@ -24,6 +28,7 @@ const server = createServer(async (req, res) => {
     request,
     { inbox, origin, enabled: true, code: 'sprout', token: 'fixture' },
     async (r) => {
+      if (refuse) return new Response(null, { status: 503 })
       if (r.method === 'GET')
         return Response.json({
           id: 42,
@@ -49,24 +54,30 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 endpoint = 'http://127.0.0.1:' + server.address().port + '/api/feedback'
 const game = await vite({
   logLevel: 'error',
-  server: { host: '127.0.0.1', port: 0 },
+  server: { host: '127.0.0.1', port: 0, ws: false, hmr: false },
   define: { 'import.meta.env.VITE_FEEDBACK_URL': JSON.stringify(endpoint) },
 })
 let browser
 try {
   await game.listen()
   origin = 'http://127.0.0.1:' + game.httpServer.address().port
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.CHROME_CHANNEL,
-    executablePath: process.env.CHROME_BIN,
-  })
+  browser = useWebKit
+    ? await webkit.launch({ headless: true })
+    : await chromium.launch({
+        ignoreDefaultArgs: ['--disable-back-forward-cache'],
+        headless: true,
+        channel: process.env.CHROME_CHANNEL,
+        executablePath: process.env.CHROME_BIN,
+      })
   const p = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true })
   p.setDefaultTimeout(8000)
   p.on('pageerror', (e) => errors.push(e.message))
   await p.addInitScript(() => {
     HTMLCanvasElement.prototype.requestPointerLock = undefined
     localStorage.setItem('mycraft.distance', '3')
+    window.addEventListener('pageshow', (e) => {
+      window.fromHistory = e.persisted
+    })
   })
   const issue = {
     user: { id: 108553205 },
@@ -86,7 +97,7 @@ try {
       window.reads++
       if (r.headers.has('authorization')) throw Error('unexpected credentials')
       return Response.json([
-        issue,
+        ...Array(11).fill(issue),
         { ...issue, user: { id: 5 }, body: issue.body.replace('Ice', 'UNTRUSTED') },
         {
           ...issue,
@@ -109,16 +120,36 @@ try {
   await shot('home')
   await p.tap('#feedback')
   await p.waitForSelector('#cards article')
-  assert.equal(await p.locator('article').count(), 2)
+  assert.equal(await p.locator('article').count(), 12)
   assert.match(await p.textContent('#cards'), /<b>slides<\/b>/)
   assert.doesNotMatch(await p.textContent('#cards'), /Hidden|UNTRUSTED/)
   await shot('ideas')
+  async function tabAndScroll(selector) {
+    await p.keyboard.press('Tab')
+    assert.ok(
+      await p
+        .locator(selector)
+        .evaluate(
+          (el) => el === document.activeElement && getComputedStyle(el).outlineStyle !== 'none',
+        ),
+    )
+    await p.keyboard.press('PageDown')
+    await p.waitForFunction((selector) => document.querySelector(selector).scrollTop > 0, selector)
+  }
+  await p.focus('#news')
+  await tabAndScroll('#cards')
   await click('news')
   await p.waitForSelector('#cards article')
-  assert.equal(await p.locator('article').count(), 1)
+  assert.equal(await p.locator('article').count(), 5)
   assert.equal(await p.evaluate(() => window.reads), 1)
   await click('write')
   await p.selectOption('#category', 'bug')
+  await p.fill('#description', 'A line\n'.repeat(35))
+  await p.fill('#expected', 'Expected')
+  await click('check')
+  await tabAndScroll('.preview')
+  await click('back')
+  await p.fill('#expected', '')
   await p.fill('#description', 'P E 123')
   assert.ok(await p.isDisabled('#check'))
   await p.fill('#expected', 'Stay on the bridge.')
@@ -159,7 +190,23 @@ try {
   assert.equal(await p.inputValue('#club'), '')
   assert.match(await p.textContent('#warning'), /copy/)
   assert.equal(await p.textContent('#send'), 'Send again')
-  await p.keyboard.press('Escape')
+  await click('back')
+  await p.fill('#description', 'More flowers!')
+  await p.keyboard.press('Backspace')
+  await click('check')
+  assert.match(await p.textContent('#warning'), /copy/)
+  refuse = true
+  await p.fill('#club', 'sprout')
+  await click('send')
+  await p.waitForSelector('#send:enabled')
+  refuse = false
+  const notice = await p.textContent('#warning')
+  assert.match(notice, /This try failed.*earlier message.*copy/)
+  assert.equal(await p.textContent('#reply'), '')
+  await click('back')
+  await click('back')
+  assert.equal(await p.textContent('#notice'), notice)
+  await click('write')
   await click('discard')
   assert.equal(await stored(), null)
   await p.reload()
@@ -167,6 +214,36 @@ try {
   await click('write')
   assert.equal(await p.inputValue('#description'), '')
   assert.equal(writes.length, 2)
+  {
+    await p.fill('#description', 'A discarded message')
+    await click('check')
+    await p.fill('#club', 'sprout')
+    await p.goto(origin + '/mycraft/?seed=Return')
+    await click('back')
+    await click('feedback')
+    await click('write')
+    await click('discard')
+    await click('write')
+    await p.fill('#description', 'A different draft')
+    const newer = await stored()
+    await p.goBack({ waitUntil: 'commit' })
+    await p.waitForFunction(() => !location.search && window.fromHistory !== undefined)
+    const cached = await p.evaluate(() => window.fromHistory)
+    // Require a real cache hit on installed Chrome. The headless shell can
+    // do a full navigation instead, which should also keep the new draft.
+    if (!useWebKit && process.env.CHROME_CHANNEL === 'chrome') assert.ok(cached)
+    if (!cached) await click('feedback')
+    assert.equal(await p.locator('#club, #send').count(), 0)
+    assert.doesNotMatch(await p.innerText('#screen'), /discarded message/)
+    assert.equal(await stored(), newer)
+    await click('write')
+    assert.equal(await p.inputValue('#description'), 'A different draft')
+    await click('check')
+    assert.equal(await p.inputValue('#club'), '')
+    assert.ok(await p.isDisabled('#send'))
+    await click('back')
+    console.log('Back kept only the new draft. Restored from cache:', cached)
+  }
   await p.fill('#description', 'Test a late reply')
   await click('check')
   await p.fill('#club', 'sprout')

@@ -11,11 +11,13 @@ export class Composer {
   busy = false
   storageFailed = false
   private store?: Store
+  private snapshot: string | null = null
   constructor(storage?: () => Store) {
     if (!storage) return
     try {
       this.store = storage()
       const text = this.store.getItem(key)
+      this.snapshot = text
       if (!text) return
       const { category, description, expected, possible } = JSON.parse(text)
       if (
@@ -33,38 +35,64 @@ export class Composer {
       this.storageFailed = true
     }
   }
+  // A page in the browser history can outlive a draft in this tab. Drop
+  // the in-memory revision so its pending receipt can no longer write.
+  detach() {
+    this.draft = blank()
+    this.snapshot = null
+    this.store = undefined
+  }
   private save() {
-    if (!this.store) return
+    if (!this.store) return true
     try {
+      // A new draft can have exactly the same text as a discarded one.
+      if (this.store.getItem(key) !== this.snapshot) return false
       const { description, expected } = this.draft
-      if (!description && !expected) this.store.removeItem(key)
-      else this.store.setItem(key, JSON.stringify({ ...this.draft, possible: this.possible }))
+      const next =
+        description || expected || this.possible
+          ? JSON.stringify({
+              ...this.draft,
+              possible: this.possible,
+              revision: crypto.randomUUID(),
+            })
+          : null
+      if (next === null) this.store.removeItem(key)
+      else this.store.setItem(key, next)
+      this.snapshot = next
       this.storageFailed = false
     } catch {
       this.storageFailed = true
-      // Avoid restoring an older version after a failed update.
+      // On a failed write only remove a copy that still belongs to us.
       try {
-        this.store.removeItem(key)
+        if (this.snapshot !== null && this.store.getItem(key) === this.snapshot) {
+          this.store.removeItem(key)
+          this.snapshot = null
+        }
       } catch {
         /* Storage denied. */
       }
     }
+    return true
   }
   edit(draft: Draft) {
     this.draft = { ...draft }
-    this.possible = false
+    // Editing (including undo) cannot settle an earlier delivery.
     this.save()
   }
   discard() {
+    this.possible = false
     this.edit(blank())
   }
   async press(send: (draft: Draft) => Promise<Result>) {
     const revision = this.draft
     if (this.busy || !revision.description.trim()) return 'ignored'
-    this.busy = true
     const earlier = this.possible
     this.possible = true
-    this.save()
+    if (!this.save()) {
+      this.possible = earlier
+      return 'ignored'
+    }
+    this.busy = true
     let result: Result = 'uncertain'
     try {
       result = await send(revision)

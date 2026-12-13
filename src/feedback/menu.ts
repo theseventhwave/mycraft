@@ -5,7 +5,7 @@ import { Composer, postFeedback, type Category, type Result } from './composer.t
 import './menu.css'
 
 const board = new BoardReader()
-const composer = new Composer(() => sessionStorage)
+let session: Composer | undefined
 const endpoint = import.meta.env.VITE_FEEDBACK_URL ?? ''
 const enabled =
   /^https:\/\/[a-z0-9.-]+\/api\/feedback$/.test(endpoint) ||
@@ -36,7 +36,34 @@ let lastResult: Result | undefined
 
 let pendingSend: Promise<unknown> | undefined
 
+// Reopen from current tab storage after a history navigation. A cached
+// document must retain neither a filled form nor a live send callback.
+export function hideFeedback() {
+  const club = document.querySelector<HTMLInputElement>('.feedback #club')
+  if (club) club.value = ''
+  document.querySelector('.panel.feedback')?.replaceChildren()
+  session?.detach()
+  session = undefined
+  lastResult = undefined
+  pendingSend = undefined
+}
+
+function deliveryNotice(composer: Composer) {
+  if (composer.busy) return ''
+  if (composer.possible) {
+    if (!lastResult || lastResult === 'uncertain') return messages.uncertain
+    const hint = lastResult === 'unavailable' ? '' : ' ' + messages[lastResult]
+    return (
+      'This try failed.' +
+      hint +
+      ' An earlier message may have arrived. Sending again might make a copy.'
+    )
+  }
+  return lastResult === 'sent' ? 'Sent for review' : lastResult ? messages[lastResult] : ''
+}
+
 export function feedbackMenu(root: HTMLElement, exit: () => void) {
+  const composer = (session ??= new Composer(() => sessionStorage))
   root.classList.add('feedback')
   // A save conflict can replace the menu during a request. Refresh only a
   // currently open board, never the old form or a different game screen.
@@ -59,7 +86,7 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       <div class="row" id="boards">
         <button id="ideas">Ideas</button><button id="news">What’s new</button>
       </div>
-      <div id="cards" aria-live="polite"></div>
+      <div id="cards" tabindex="0" role="region" aria-label="Idea cards" aria-live="polite"></div>
       <button id="back">Back</button>`,
       exit,
     )
@@ -77,9 +104,8 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
             ? 'Share feedback'
             : 'Sending is off'
       const note = get('#notice')
-      note.hidden = !lastResult && !composer.storageFailed
-      note.textContent =
-        lastResult === 'sent' ? 'Sent for review' : lastResult ? messages[lastResult] : ''
+      note.textContent = deliveryNotice(composer)
+      note.hidden = !note.textContent && !composer.storageFailed
       if (composer.storageFailed) note.textContent += ' ' + storageWarning
     }
     updateBoard()
@@ -190,11 +216,11 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
     page(
       'Check message',
       `
-      <div class="preview"><h2></h2><p></p></div>
+      <div class="preview" tabindex="0" role="region" aria-label="Message preview"><h2></h2><p></p></div>
       <p>${privacy} Use Discard before sharing this device.</p>
       <label>Club code<input type="password" maxlength="128" autocomplete="off" id="club" autocapitalize="off"></label>
       <p id="reply" role="status"></p>
-      <p id="warning"></p>
+      <p id="warning" role="status"></p>
       <button class="primary" id="send">Send</button>
       <div class="row"><button id="back">Edit</button><button id="discard">Discard</button></div>`,
       edit,
@@ -208,10 +234,10 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
     function update() {
       send.textContent = composer.busy ? 'Sending…' : composer.possible ? 'Send again' : 'Send'
       send.disabled = composer.busy || !club.value.trim()
-      get('#reply').textContent =
-        lastResult && lastResult !== 'uncertain' ? messages[lastResult] : ''
+      const notice = deliveryNotice(composer)
+      get('#reply').textContent = composer.possible ? '' : notice
       get('#warning').textContent = [
-        composer.possible && !composer.busy ? messages.uncertain : '',
+        composer.possible ? notice : '',
         composer.storageFailed ? storageWarning : '',
       ]
         .filter(Boolean)
@@ -230,8 +256,13 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       update()
       pendingSend = pending
       const result = await pending
+      if (pending !== pendingSend) return
       pendingSend = undefined
-      if (result === 'ignored') return
+      if (result === 'ignored') {
+        session = undefined
+        if (send.isConnected) feedbackMenu(root, exit)
+        return
+      }
       lastResult = result
       // The player may have left, or a save conflict may have taken over.
       if (!send.isConnected) return

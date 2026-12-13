@@ -29,8 +29,11 @@
   cursor: default;
   transform: none;
 }
-.feedback button:focus-visible {
-  outline-color: #23588c;
+.feedback button:focus-visible,
+#cards:focus-visible,
+.feedback .preview:focus-visible {
+  outline: 3px solid #23588c;
+  outline-offset: 2px;
 }
 #boards button[aria-pressed='true'] {
   background: #294360;

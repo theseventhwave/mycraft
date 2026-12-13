@@ -1,5 +1,5 @@
 import './style.css'
-import { feedbackMenu } from './feedback/menu.ts'
+import { feedbackMenu, hideFeedback } from './feedback/menu.ts'
 import { mouseLook } from './look.ts'
 import { Vector3 } from 'three'
 import { logo } from './logo.ts'
@@ -477,7 +477,11 @@ function resume() {
 addEventListener('blur', () => {
   if (mode === 'play') pause()
 })
+addEventListener('pageshow', (event) => {
+  if (event.persisted && mode === 'feedback') feedback()
+})
 addEventListener('pagehide', () => {
+  hideFeedback()
   if (mode === 'play' || mode === 'inventory') persist()
 })
 setInterval(() => {
