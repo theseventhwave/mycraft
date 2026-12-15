@@ -90,7 +90,24 @@ try {
   await p.addInitScript((issue) => {
     const realFetch = window.fetch
     window.reads = 0
+    window.receipts = 0
     window.fetch = async (r, init) => {
+      if (
+        r instanceof Request &&
+        r.method === 'POST' &&
+        new URL(r.url).pathname === '/api/feedback'
+      ) {
+        const response = await realFetch(r, init)
+        // Count after the game reads the actual receipt. Wait a task for
+        // the send handler to finish before asserting the newer UI state.
+        const read = response.json.bind(response)
+        response.json = async () => {
+          const result = await read()
+          setTimeout(() => window.receipts++, 0)
+          return result
+        }
+        return response
+      }
       if (!(r instanceof Request) || new URL(r.url).hostname !== 'api.github.com')
         return realFetch(r, init)
       if (window.offline) throw Error('offline')
@@ -243,6 +260,59 @@ try {
     assert.ok(await p.isDisabled('#send'))
     await click('back')
     console.log('Back kept only the new draft. Restored from cache:', cached)
+  }
+  // Two sends with identical text, separated by Discard in another history
+  // entry. An old 201 must not settle the current send or erase its draft.
+  {
+    const count = writes.length
+    async function startSend() {
+      await click('check')
+      await p.fill('#club', 'sprout')
+      hold = Promise.withResolvers()
+      const accepted = once(server, 'accepted', { signal: AbortSignal.timeout(8000) })
+      await click('send')
+      await accepted
+      return hold
+    }
+    await p.fill('#description', 'Same text, different draft')
+    const old = await startSend()
+    try {
+      const previous = await stored()
+      await p.goto(origin + '/mycraft/?seed=Overlap')
+      await click('back')
+      await click('feedback')
+      await click('write')
+      await click('discard')
+      await click('write')
+      await p.fill('#description', 'Same text, different draft')
+      await p.goBack({ waitUntil: 'commit' })
+      await p.waitForFunction(() => !location.search && window.fromHistory !== undefined)
+      const cached = await p.evaluate(() => window.fromHistory)
+      if (!useWebKit && process.env.CHROME_CHANNEL === 'chrome') assert.ok(cached)
+      if (!cached) await click('feedback')
+      await click('write')
+      const current = await startSend()
+      const revision = await stored()
+      assert.ok(revision)
+      assert.notEqual(revision, previous)
+      assert.equal(writes.length, count + 2)
+      assert.deepEqual(writes[count], writes[count + 1])
+      old.resolve()
+      if (cached) await p.waitForFunction(() => window.receipts === 1)
+      assert.equal(await stored(), revision)
+      assert.equal(await p.innerText('#send'), 'Sending…')
+      assert.ok(await p.isDisabled('#send'))
+      current.resolve()
+      await p.getByText('Sent for review', { exact: true }).waitFor()
+      assert.equal(await stored(), null)
+      await click('back')
+      await click('write')
+      console.log('An old 201 did not settle the new send. Restored from cache:', cached)
+    } finally {
+      old.resolve()
+      hold?.resolve()
+      hold = undefined
+    }
   }
   await p.fill('#description', 'Test a late reply')
   await click('check')
