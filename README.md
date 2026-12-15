@@ -30,6 +30,12 @@ Open the terminal's local URL under `/mycraft/`. Use Settings to change sensitiv
 
 A full day lasts 15 minutes of play.
 
+## Ideas & Feedback
+
+Open **Ideas & Feedback** on the home or pause menu. **Ideas** shows what the team is considering and building. **What’s new** highlights recent releases. Anyone can browse. When sending is enabled, choose **Share feedback**, check your message and enter the club code. Only an adult sees your original message. Leave out names, school and contact details. Use **Discard** before sharing the device.
+
+The board reads public MyCraft issues. Sending is off until the [private inbox and Vercel endpoint](docs/feedback-design.md#setting-up-the-inbox) are configured. See [how to publish an idea](docs/feedback-design.md#how-an-adult-updates-the-board). Run `CHROME_CHANNEL=chrome npm run test:feedback` to try the full flow in headless Chrome with a local test inbox and pointer lock disabled.
+
 ## Water
 
 Choose **Water** in the inventory and right-click to place a source. Water falls until it lands, then spreads up to seven blocks on a level surface. Another drop starts a new stretch. Dig a channel to guide the stream. Water can wash away flowers and tall grass.

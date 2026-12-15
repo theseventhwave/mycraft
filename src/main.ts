@@ -1,4 +1,5 @@
 import './style.css'
+import { feedbackMenu, hideFeedback } from './feedback/menu.ts'
 import { mouseLook } from './look.ts'
 import { Vector3 } from 'three'
 import { logo } from './logo.ts'
@@ -30,6 +31,7 @@ const paths: Record<string, string> = {
   controls: 'M0 3h16v10H0ZM2 5v2h2V5ZM5 5v2h2V5ZM8 5v2h2V5ZM11 5v2h3V5ZM4 9v2h8V9Z',
   settings:
     'M6 0h4v2h2V1h2v2h1v2h-1v1h2v4h-2v2h1v2h-3v-1h-2v3H6v-3H4v1H1v-2h1v-2H0V6h2V4H1V2h3v1h2ZM6 5v1H5v4h1v1h4v-1h1V6h-1V5Z',
+  feedback: 'M0 1h16v11H8l-5 4v-4H0ZM3 4v2h10V4ZM3 8v1h7V8Z',
   full: 'M1 1h5v2H3v3H1ZM10 1h5v5h-2V3h-3ZM1 10h2v3h3v2H1ZM13 10h2v5h-5v-2h3Z',
 }
 const icon = (id: string) =>
@@ -110,11 +112,14 @@ function home() {
     '<div class="row">' +
     button('controls', 'Controls', false, true) +
     button('settings', 'Settings', false, true) +
-    '</div></div></div><span id="version">v0.1 · Creative World</span><button id="full" aria-label="Toggle fullscreen">' +
+    '</div>' +
+    button('feedback', 'Ideas & Feedback', false, true) +
+    '</div></div><span id="version">v0.1 · Creative World</span><button id="full" aria-label="Toggle fullscreen">' +
     icon('full') +
     '</button>'
   click('new', () => newWorld())
   click('worlds', worlds)
+  click('feedback', feedback)
   click('settings', settings)
   click('controls', controls)
   click('full', () => {
@@ -306,6 +311,10 @@ function settings() {
   screen.querySelectorAll('input').forEach((e) => (e.oninput = update))
   click('back', back)
 }
+function feedback() {
+  panel('feedback', 'Ideas & Feedback', '')
+  feedbackMenu($('.panel'), back)
+}
 function back() {
   if (world) pause()
   else home()
@@ -422,11 +431,13 @@ function pause() {
       button('export', 'Export World') +
       button('link', 'Seed link') +
       '</div>' +
+      button('feedback', 'Ideas & Feedback') +
       button('quit', 'Save & Quit'),
   )
   $('h2').textContent = world.name
   $('p').textContent = 'Seed ' + world.seed
   click('resume', resume)
+  click('feedback', feedback)
   click('settings', settings)
   click('controls', controls)
   click('export', () => download(snapshot()))
@@ -466,7 +477,11 @@ function resume() {
 addEventListener('blur', () => {
   if (mode === 'play') pause()
 })
+addEventListener('pageshow', (event) => {
+  if (event.persisted && mode === 'feedback') feedback()
+})
 addEventListener('pagehide', () => {
+  hideFeedback()
   if (mode === 'play' || mode === 'inventory') persist()
 })
 setInterval(() => {
@@ -481,6 +496,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Escape' || (e.code === 'KeyP' && (mode === 'play' || mode === 'pause'))) {
     if (mode === 'play') pause()
     else if (mode === 'inventory' || mode === 'pause') resume()
+    else if (mode === 'feedback') $('#back').click()
     else back()
     return
   }
