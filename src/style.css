@@ -203,7 +203,8 @@ small {
   overflow-wrap: anywhere;
   user-select: text;
 }
-input[type='text'] {
+input[type='text'],
+.club input[type='password'] {
   display: block;
   margin-top: 6px;
   background: #fffaf0;
@@ -395,4 +396,30 @@ input[type='checkbox'] {
   font-size: 21px;
   width: max-content;
   max-width: 94vw;
+}
+
+#screen.club {
+  background: linear-gradient(#69b0f2, #cce8fc 74%, #95d750 74% 78%, #68a642 78% 82%, #538c39 82%);
+}
+.club .panel {
+  width: min(400px, 94vw);
+  max-height: 90dvh;
+}
+.club-logo {
+  display: block;
+  width: 85%;
+  margin: 0 auto 24px;
+}
+.club label {
+  font-size: 1.25rem;
+}
+.club p:empty {
+  display: none;
+}
+.club button:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.club button:focus-visible {
+  outline-color: #23588c;
 }

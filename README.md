@@ -30,9 +30,15 @@ Open the terminal's local URL under `/mycraft/`. Use Settings to change sensitiv
 
 A full day lasts 15 minutes of play.
 
+## Club access
+
+The published game asks for the club code before opening the menu, including when following a seed link. Enter it once per browser profile. A saved pass works across tabs and restarts until the code changes. Private browsing, blocked storage, clearing site data or switching browsers can prompt again. Your worlds stay in the browser where you built them.
+
+Opening the published game needs a connection to check the pass. Once inside, play and saving stay local. This is a casual club check. The GitHub Pages files and public issues remain public. See [setup and rotation](docs/feedback-design.md#setting-up-the-inbox). Local development on localhost or a loopback IP works without configuring the endpoint.
+
 ## Ideas & Feedback
 
-Open **Ideas & Feedback** on the home or pause menu. **Ideas** shows what the team is considering and building. **What’s new** highlights recent releases. Anyone can browse. When sending is enabled, choose **Share feedback**, check your message and enter the club code. Only an adult sees your original message. Leave out names, school and contact details. Use **Discard** before sharing the device.
+Open **Ideas & Feedback** on the home or pause menu. **Ideas** shows what the team is considering and building. **What’s new** highlights recent releases. When sending is enabled, choose **Share feedback** and check your message. The game uses the same club pass to send it. Only an adult sees your original message. Leave out names, school and contact details. Use **Discard** before sharing the device.
 
 The board reads public MyCraft issues. Sending is off until the [private inbox and Vercel endpoint](docs/feedback-design.md#setting-up-the-inbox) are configured. See [how to publish an idea](docs/feedback-design.md#how-an-adult-updates-the-board). Run `CHROME_CHANNEL=chrome npm run test:feedback` to try the full flow in headless Chrome with a local test inbox and pointer lock disabled.
 

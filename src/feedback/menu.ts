@@ -1,15 +1,12 @@
 import { icons } from '../art.ts'
 import { CRYSTAL, DAISY, GRASS, BRICK, PLANK } from '../blocks.ts'
+import { endpoint, clubTicket, feedbackEnabled as enabled, pauseFeedback } from '../club.ts'
 import { BoardReader } from './board.ts'
 import { Composer, postFeedback, type Category, type Result } from './composer.ts'
 import './menu.css'
 
 const board = new BoardReader()
 let session: Composer | undefined
-const endpoint = import.meta.env.VITE_FEEDBACK_URL ?? ''
-const enabled =
-  /^https:\/\/[a-z0-9.-]+\/api\/feedback$/.test(endpoint) ||
-  (import.meta.env.DEV && /^http:\/\/127\.0\.0\.1:\d+\/api\/feedback$/.test(endpoint))
 const stages: Record<string, [string, number]> = {
   idea: ['New idea', DAISY],
   considering: ['Considering', GRASS],
@@ -23,7 +20,9 @@ const categories = {
   change: 'Something could be better',
 }
 const messages: Record<Result, string> = {
-  locked: 'Check your club code and try again.',
+  locked:
+    'If you entered the new code in another tab, try Send again. Still stuck? Save your world, then reload this same tab and enter the new club code. Don’t close the tab.',
+  paused: '',
   invalid: 'Check your message. Use short, plain text.',
   slow: 'Please wait a little before trying again.',
   unavailable: 'Your message wasn’t sent. Please try again later.',
@@ -33,14 +32,19 @@ const messages: Record<Result, string> = {
 const privacy = 'An adult will read this. Leave out your name, school and contact details.'
 const storageWarning = 'Draft storage isn’t working. Changes may be lost and old drafts may return.'
 let lastResult: Result | undefined
-
 let pendingSend: Promise<unknown> | undefined
+
+function pauseNotice(composer: Composer) {
+  if (enabled) return ''
+  const copy = composer.storageFailed ? 'Copy your message first. ' : ''
+  return (
+    'Sending is paused. ' + copy + 'When sending resumes, save your world and reload this same tab.'
+  )
+}
 
 // Reopen from current tab storage after a history navigation. A cached
 // document must retain neither a filled form nor a live send callback.
 export function hideFeedback() {
-  const club = document.querySelector<HTMLInputElement>('.feedback #club')
-  if (club) club.value = ''
   document.querySelector('.panel.feedback')?.replaceChildren()
   session?.detach()
   session = undefined
@@ -50,16 +54,19 @@ export function hideFeedback() {
 
 function deliveryNotice(composer: Composer) {
   if (composer.busy) return ''
+  let message = lastResult ? messages[lastResult] : ''
+  if (lastResult === 'locked' && composer.storageFailed)
+    message = 'Copy your message first. ' + message
   if (composer.possible) {
     if (!lastResult || lastResult === 'uncertain') return messages.uncertain
-    const hint = lastResult === 'unavailable' ? '' : ' ' + messages[lastResult]
+    const hint = !message || lastResult === 'unavailable' ? '' : ' ' + message
     return (
       'This try failed.' +
       hint +
       ' An earlier message may have arrived. Sending again might make a copy.'
     )
   }
-  return lastResult === 'sent' ? 'Sent for review' : lastResult ? messages[lastResult] : ''
+  return lastResult === 'sent' ? 'Sent for review' : message
 }
 
 export function feedbackMenu(root: HTMLElement, exit: () => void) {
@@ -104,9 +111,14 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
             ? 'Share feedback'
             : 'Sending is off'
       const note = get('#notice')
-      note.textContent = deliveryNotice(composer)
-      note.hidden = !note.textContent && !composer.storageFailed
-      if (composer.storageFailed) note.textContent += ' ' + storageWarning
+      note.textContent = [
+        deliveryNotice(composer),
+        composer.storageFailed ? storageWarning : '',
+        draft ? pauseNotice(composer) : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+      note.hidden = !note.textContent
     }
     updateBoard()
     pendingSend?.then(updateBoard)
@@ -193,9 +205,12 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       get('#count').textContent = text.value.length + ' / 400'
       get('#countExpected').textContent = expected.value.length + ' / 200'
       get('#check').disabled = !enabled || !text.value.trim() || (bug && !expected.value.trim())
-      get('#storage').textContent = composer.storageFailed
-        ? storageWarning
-        : 'Use Discard before sharing this device.'
+      get('#storage').textContent = [
+        composer.storageFailed ? storageWarning : 'Use Discard before sharing this device.',
+        pauseNotice(composer),
+      ]
+        .filter(Boolean)
+        .join(' ')
     }
     for (const field of [category, text, expected])
       field.oninput = () => {
@@ -218,7 +233,6 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       `
       <div class="preview" tabindex="0" role="region" aria-label="Message preview"><h2></h2><p></p></div>
       <p>${privacy} Use Discard before sharing this device.</p>
-      <label>Club code<input type="password" maxlength="128" autocomplete="off" id="club" autocapitalize="off"></label>
       <p id="reply" role="status"></p>
       <p id="warning" role="status"></p>
       <button class="primary" id="send">Send</button>
@@ -229,12 +243,11 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
     get('h2').textContent = categories[d.category]
     get('.preview p').textContent =
       d.description + (d.category === 'bug' ? '\n\nI expected\n' + d.expected : '')
-    const club = get<HTMLInputElement>('#club'),
-      send = get('#send')
+    const send = get('#send')
     function update() {
       send.textContent = composer.busy ? 'Sending…' : composer.possible ? 'Send again' : 'Send'
-      send.disabled = composer.busy || !club.value.trim()
-      const notice = deliveryNotice(composer)
+      send.disabled = composer.busy || !enabled || !clubTicket()
+      const notice = [deliveryNotice(composer), pauseNotice(composer)].filter(Boolean).join(' ')
       get('#reply').textContent = composer.possible ? '' : notice
       get('#warning').textContent = [
         composer.possible ? notice : '',
@@ -245,14 +258,12 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       get('#back').textContent = composer.busy ? 'Back' : 'Edit'
       get('#back').onclick = composer.busy ? browse : edit
       get('#discard').disabled = composer.busy
-      club.disabled = composer.busy
     }
-    club.oninput = update
     get('#discard').onclick = discard
     send.onclick = async () => {
       if (composer.busy || !enabled) return
       lastResult = undefined
-      const pending = composer.press((draft) => postFeedback(endpoint, draft, club.value.trim()))
+      const pending = composer.press((draft) => postFeedback(endpoint, draft, clubTicket()))
       update()
       pendingSend = pending
       const result = await pending
@@ -263,6 +274,7 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
         if (send.isConnected) feedbackMenu(root, exit)
         return
       }
+      if (result === 'paused') pauseFeedback()
       lastResult = result
       // The player may have left, or a save conflict may have taken over.
       if (!send.isConnected) return
