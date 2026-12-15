@@ -115,7 +115,7 @@ export class Composer {
 export async function postFeedback(
   url: string,
   draft: Draft,
-  code: string,
+  ticket: string,
   send: typeof fetch = fetch,
   timeout = 16000,
 ): Promise<Result> {
@@ -133,7 +133,7 @@ export async function postFeedback(
         body: JSON.stringify({
           category,
           description,
-          code,
+          ticket,
           expected: category === 'bug' ? expected : undefined,
         }),
       }),

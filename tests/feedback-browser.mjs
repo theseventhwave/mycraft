@@ -11,6 +11,7 @@ const inbox = { owner: 'fixture', name: 'private', id: 42, ownerId: 9 }
 const writes = [],
   methods = [],
   errors = []
+let activeCode = 'sprout'
 let origin,
   endpoint,
   hold,
@@ -26,7 +27,7 @@ const server = createServer(async (req, res) => {
   })
   const response = await handle(
     request,
-    { inbox, origin, enabled: true, code: 'sprout', token: 'fixture' },
+    { inbox, origin, enabled: true, code: activeCode, token: 'fixture', signingKey: 'test-key' },
     async (r) => {
       if (refuse) return new Response(null, { status: 503 })
       if (r.method === 'GET')
@@ -69,12 +70,20 @@ try {
         channel: process.env.CHROME_CHANNEL,
         executablePath: process.env.CHROME_BIN,
       })
-  const p = await browser.newPage({ viewport: { width: 1024, height: 768 }, hasTouch: true })
+  const context = await browser.newContext({
+    viewport: { width: 1024, height: 768 },
+    hasTouch: true,
+  })
+  const p = await context.newPage()
   p.setDefaultTimeout(8000)
   p.on('pageerror', (e) => errors.push(e.message))
   await p.addInitScript(() => {
     HTMLCanvasElement.prototype.requestPointerLock = undefined
-    localStorage.setItem('mycraft.distance', '3')
+    try {
+      localStorage.setItem('mycraft.distance', '3')
+    } catch {
+      /* Storage denied. */
+    }
     window.addEventListener('pageshow', (e) => {
       window.fromHistory = e.persisted
     })
@@ -98,6 +107,7 @@ try {
         new URL(r.url).pathname === '/api/feedback'
       ) {
         const response = await realFetch(r, init)
+        if (response.status === 200) return response
         // Count after the game reads the actual receipt. Wait a task for
         // the send handler to finish before asserting the newer UI state.
         const read = response.json.bind(response)
@@ -131,6 +141,51 @@ try {
     if (process.env.FEEDBACK_SHOTS)
       await p.screenshot({ path: process.env.FEEDBACK_SHOTS + '/' + name + '.png' })
   }
+  await p.goto(origin + '/mycraft/?seed=Join')
+  await p.waitForSelector('#enter')
+  await shot('club')
+  await p.keyboard.press('Escape')
+  assert.equal(await p.locator('#new, #feedback, #start, #worlds, canvas').count(), 0)
+  await p.fill('#club', 'wrong')
+  await click('enter')
+  await p.getByText(/That code/).waitFor()
+  assert.equal(await p.locator('#start').count(), 0)
+  assert.equal(writes.length, 0)
+  assert.ok(methods.includes('OPTIONS'))
+  await p.fill('#club', 'sprout')
+  await p.press('#club', 'Enter')
+  await p.waitForSelector('#seed')
+  assert.equal(await p.inputValue('#seed'), 'Join')
+  assert.doesNotMatch(
+    await p.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href])),
+    /sprout/,
+  )
+  assert.equal(writes.length, 0)
+  const remembered = await p.evaluate(() => localStorage.getItem('mycraft.club.v1'))
+  assert.match(remembered, /^[a-f0-9]{64}$/)
+  const another = await p.context().newPage()
+  await another.goto(origin + '/mycraft/')
+  await another.waitForSelector('#new', { timeout: 8000 })
+  assert.equal(await another.locator('#club').count(), 0)
+  await another.close()
+  const fresh = await browser.newPage()
+  await fresh.goto(origin + '/mycraft/')
+  await fresh.waitForSelector('#club', { timeout: 8000 })
+  assert.equal(await fresh.locator('#new, #worlds').count(), 0)
+  await fresh.close()
+  // A forged local value is insufficient, and a temporary outage keeps
+  // the remembered pass for a later attempt without starting the game.
+  await p.evaluate(() => localStorage.setItem('mycraft.club.v1', '0'.repeat(64)))
+  await p.reload()
+  await p.getByText('Please enter the current club code.').waitFor()
+  await p.evaluate((pass) => localStorage.setItem('mycraft.club.v1', pass), remembered)
+  await p.context().setOffline(true)
+  await p.fill('#club', 'sprout')
+  await click('enter')
+  await p.getByText(/Couldn’t check the code/).waitFor()
+  assert.equal(await p.locator('#start').count(), 0)
+  assert.equal(await p.evaluate(() => localStorage.getItem('mycraft.club.v1')), remembered)
+  await p.context().setOffline(false)
   await p.goto(origin + '/mycraft/')
   await p.waitForSelector('#feedback')
   await p.evaluate(() => document.fonts.ready)
@@ -172,13 +227,7 @@ try {
   await p.fill('#expected', 'Stay on the bridge.')
   await shot('bug')
   await click('check')
-  await p.fill('#club', 'wrong')
-  await click('send')
-  await p.waitForSelector('#reply:not(:empty)')
-  assert.match(await p.textContent('#reply'), /club code/)
-  assert.equal(writes.length, 0)
-  assert.ok(methods.includes('OPTIONS'))
-  await p.fill('#club', 'sprout')
+  assert.equal(await p.locator('#club').count(), 0)
   await click('send')
   await p.getByText('Sent for review', { exact: true }).waitFor()
   assert.deepEqual(writes, [
@@ -189,7 +238,6 @@ try {
   await click('write')
   await p.fill('#description', 'More flowers')
   await click('check')
-  await p.fill('#club', 'sprout')
   hold = Promise.withResolvers()
   const accepted = once(server, 'accepted', { signal: AbortSignal.timeout(8000) })
   await click('send')
@@ -204,7 +252,7 @@ try {
   await click('write')
   assert.equal(await p.inputValue('#description'), 'More flowers')
   await click('check')
-  assert.equal(await p.inputValue('#club'), '')
+  assert.equal(await p.locator('#club').count(), 0)
   assert.match(await p.textContent('#warning'), /copy/)
   assert.equal(await p.textContent('#send'), 'Send again')
   await click('back')
@@ -213,7 +261,6 @@ try {
   await click('check')
   assert.match(await p.textContent('#warning'), /copy/)
   refuse = true
-  await p.fill('#club', 'sprout')
   await click('send')
   await p.waitForSelector('#send:enabled')
   refuse = false
@@ -234,7 +281,6 @@ try {
   {
     await p.fill('#description', 'A discarded message')
     await click('check')
-    await p.fill('#club', 'sprout')
     await p.goto(origin + '/mycraft/?seed=Return')
     await click('back')
     await click('feedback')
@@ -256,8 +302,8 @@ try {
     await click('write')
     assert.equal(await p.inputValue('#description'), 'A different draft')
     await click('check')
-    assert.equal(await p.inputValue('#club'), '')
-    assert.ok(await p.isDisabled('#send'))
+    assert.equal(await p.locator('#club').count(), 0)
+    assert.ok(await p.isEnabled('#send'))
     await click('back')
     console.log('Back kept only the new draft. Restored from cache:', cached)
   }
@@ -267,7 +313,6 @@ try {
     const count = writes.length
     async function startSend() {
       await click('check')
-      await p.fill('#club', 'sprout')
       hold = Promise.withResolvers()
       const accepted = once(server, 'accepted', { signal: AbortSignal.timeout(8000) })
       await click('send')
@@ -316,7 +361,6 @@ try {
   }
   await p.fill('#description', 'Test a late reply')
   await click('check')
-  await p.fill('#club', 'sprout')
   hold = Promise.withResolvers()
   const late = once(server, 'accepted', { signal: AbortSignal.timeout(8000) })
   await click('send')
@@ -347,15 +391,27 @@ try {
   await click('worlds')
   await p.waitForSelector('.world')
   assert.equal(await p.evaluate(() => !!document.pointerLockElement), false)
+  activeCode = 'new-code'
+  await p.reload()
+  await p.getByText('Please enter the current club code.').waitFor()
+  assert.equal(await p.locator('#new, #start, #worlds, #feedback').count(), 0)
+  await p.fill('#club', 'new-code')
+  await click('enter')
+  await click('worlds')
+  await p.waitForSelector('.world')
+  activeCode = 'sprout'
   await p.addInitScript(() => {
-    Object.defineProperty(window, 'sessionStorage', {
-      get() {
-        throw new Error('denied')
-      },
-    })
+    for (const key of ['sessionStorage', 'localStorage'])
+      Object.defineProperty(window, key, {
+        get() {
+          throw new Error('denied')
+        },
+      })
     window.offline = true
   })
   await p.reload()
+  await p.fill('#club', 'sprout')
+  await click('enter')
   await click('feedback')
   await p.getByText('Ideas are unavailable right now.').waitFor()
   await click('write')

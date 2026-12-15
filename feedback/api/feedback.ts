@@ -3,7 +3,14 @@ import { throttled } from '../github.mjs'
 // The Vercel firewall limits POST requests before this handler runs.
 type Inbox = { owner: string; ownerId: number; name: string; id: number }
 type Exchange = (request: Request) => Promise<Response>
-type Settings = { inbox: Inbox; token: string; code: string; origin: string; enabled: boolean }
+type Settings = {
+  inbox: Inbox
+  token: string
+  code: string
+  origin: string
+  enabled: boolean
+  signingKey?: string
+}
 type Attempt = { origin: string; body: string }
 type Result = 'sent' | 'invalid' | 'locked' | 'slow' | 'unavailable' | 'uncertain'
 
@@ -97,13 +104,33 @@ async function deliver(
   }
 }
 
+// Derive the shared browser pass separately from the GitHub credential.
+// Changing the club code invalidates previously issued passes.
+async function passFor(cfg: Settings) {
+  if (!cfg.signingKey || !cfg.code) return ''
+  const bytes = new TextEncoder()
+  const key = await crypto.subtle.importKey(
+    'raw',
+    bytes.encode(cfg.signingKey),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const signature = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    bytes.encode('mycraft-club-v1:' + cfg.code),
+  )
+  return Array.from(new Uint8Array(signature), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 export async function submit(
   req: Attempt,
   cfg: Settings,
   send: Exchange,
   timeout = 5000,
-): Promise<Result> {
-  if (!cfg.enabled || !cfg.code || !cfg.origin) return 'unavailable'
+): Promise<Result | { result: 'joined'; ticket: string; feedback: boolean }> {
+  if (!cfg.code || !cfg.origin) return 'unavailable'
   if (req.origin !== cfg.origin) return 'locked'
   if (new TextEncoder().encode(req.body).length > 4096) return 'invalid'
   let data: unknown
@@ -112,10 +139,24 @@ export async function submit(
   } catch {
     return 'invalid'
   }
-  if (!record(data) || data.code !== cfg.code) return 'locked'
+  // Joining never touches GitHub and works even when submissions are disabled.
+  if (record(data) && data.action === 'join') {
+    const ticket = await passFor(cfg)
+    if (!ticket) return 'unavailable'
+    const valid =
+      (exact(data, ['action', 'code']) && data.code === cfg.code) ||
+      (exact(data, ['action', 'ticket']) && data.ticket === ticket)
+    return valid ? { result: 'joined', ticket, feedback: cfg.enabled } : 'locked'
+  }
+  if (!cfg.enabled) return 'unavailable'
+  if (!record(data)) return 'locked'
+  const credential = 'ticket' in data ? 'ticket' : 'code'
+  if (credential === 'ticket') {
+    if (!data.ticket || data.ticket !== (await passFor(cfg))) return 'locked'
+  } else if (data.code !== cfg.code) return 'locked'
   const { category, description, expected } = data
   if (category !== 'idea' && category !== 'bug' && category !== 'change') return 'invalid'
-  const keys = ['code', 'category', 'description']
+  const keys = [credential, 'category', 'description']
   if (category === 'bug') keys.push('expected')
   if (!exact(data, keys) || !plain(description, 400)) return 'invalid'
   let text = description.trim()
@@ -187,6 +228,7 @@ export async function handle(request: Request, cfg: Settings, send: Exchange = f
     }
   }
   const result = body === undefined ? 'invalid' : await submit({ origin, body }, cfg, send)
+  if (typeof result === 'object') return Response.json(result, { headers })
   const status = {
     sent: 201,
     invalid: 400,
@@ -208,6 +250,7 @@ export default {
       enabled: env.VERCEL_ENV === 'production' && env.FEEDBACK_ENABLED === 'true',
       origin: 'https://theseventhwave.github.io',
       code: env.FEEDBACK_CLUB_CODE ?? '',
+      signingKey: env.VERCEL_ENV === 'production' ? env.CLUB_SIGNING_KEY : undefined,
       token: env.FEEDBACK_TOKEN ?? '',
       inbox: {
         owner: 'theseventhwave',

@@ -1,4 +1,3 @@
-import './style.css'
 import { feedbackMenu, hideFeedback } from './feedback/menu.ts'
 import { mouseLook } from './look.ts'
 import { Vector3 } from 'three'

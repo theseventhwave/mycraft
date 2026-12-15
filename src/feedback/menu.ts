@@ -1,15 +1,12 @@
 import { icons } from '../art.ts'
 import { CRYSTAL, DAISY, GRASS, BRICK, PLANK } from '../blocks.ts'
+import { endpoint, clubTicket, feedbackEnabled as enabled } from '../club.ts'
 import { BoardReader } from './board.ts'
 import { Composer, postFeedback, type Category, type Result } from './composer.ts'
 import './menu.css'
 
 const board = new BoardReader()
 let session: Composer | undefined
-const endpoint = import.meta.env.VITE_FEEDBACK_URL ?? ''
-const enabled =
-  /^https:\/\/[a-z0-9.-]+\/api\/feedback$/.test(endpoint) ||
-  (import.meta.env.DEV && /^http:\/\/127\.0\.0\.1:\d+\/api\/feedback$/.test(endpoint))
 const stages: Record<string, [string, number]> = {
   idea: ['New idea', DAISY],
   considering: ['Considering', GRASS],
@@ -23,7 +20,7 @@ const categories = {
   change: 'Something could be better',
 }
 const messages: Record<Result, string> = {
-  locked: 'Check your club code and try again.',
+  locked: 'Save your world and reopen MyCraft to enter the current club code.',
   invalid: 'Check your message. Use short, plain text.',
   slow: 'Please wait a little before trying again.',
   unavailable: 'Your message wasn’t sent. Please try again later.',
@@ -39,8 +36,6 @@ let pendingSend: Promise<unknown> | undefined
 // Reopen from current tab storage after a history navigation. A cached
 // document must retain neither a filled form nor a live send callback.
 export function hideFeedback() {
-  const club = document.querySelector<HTMLInputElement>('.feedback #club')
-  if (club) club.value = ''
   document.querySelector('.panel.feedback')?.replaceChildren()
   session?.detach()
   session = undefined
@@ -218,7 +213,6 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       `
       <div class="preview" tabindex="0" role="region" aria-label="Message preview"><h2></h2><p></p></div>
       <p>${privacy} Use Discard before sharing this device.</p>
-      <label>Club code<input type="password" maxlength="128" autocomplete="off" id="club" autocapitalize="off"></label>
       <p id="reply" role="status"></p>
       <p id="warning" role="status"></p>
       <button class="primary" id="send">Send</button>
@@ -229,11 +223,10 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
     get('h2').textContent = categories[d.category]
     get('.preview p').textContent =
       d.description + (d.category === 'bug' ? '\n\nI expected\n' + d.expected : '')
-    const club = get<HTMLInputElement>('#club'),
-      send = get('#send')
+    const send = get('#send')
     function update() {
       send.textContent = composer.busy ? 'Sending…' : composer.possible ? 'Send again' : 'Send'
-      send.disabled = composer.busy || !club.value.trim()
+      send.disabled = composer.busy || !clubTicket()
       const notice = deliveryNotice(composer)
       get('#reply').textContent = composer.possible ? '' : notice
       get('#warning').textContent = [
@@ -245,14 +238,12 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       get('#back').textContent = composer.busy ? 'Back' : 'Edit'
       get('#back').onclick = composer.busy ? browse : edit
       get('#discard').disabled = composer.busy
-      club.disabled = composer.busy
     }
-    club.oninput = update
     get('#discard').onclick = discard
     send.onclick = async () => {
       if (composer.busy || !enabled) return
       lastResult = undefined
-      const pending = composer.press((draft) => postFeedback(endpoint, draft, club.value.trim()))
+      const pending = composer.press((draft) => postFeedback(endpoint, draft, clubTicket()))
       update()
       pendingSend = pending
       const result = await pending

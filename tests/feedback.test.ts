@@ -647,7 +647,11 @@ test('client sends only the chosen fields and treats an unreadable or unexpected
       assert.equal(input.credentials, 'omit')
       assert.equal(input.redirect, 'error')
       assert.equal(input.referrerPolicy, 'no-referrer')
-      assert.deepEqual(await input.json(), idea)
+      assert.deepEqual(await input.json(), {
+        category: idea.category,
+        description: secret,
+        ticket: code,
+      })
       return reply
     })
     assert.equal(result, 'uncertain')
@@ -672,4 +676,51 @@ test('preview and unconfigured Vercel entry points refuse private submissions', 
   assert.equal((await service.fetch(request())).status, 503)
   process.env = { VERCEL_ENV: 'production', FEEDBACK_ENABLED: 'true', FEEDBACK_CLUB_CODE: code }
   assert.equal((await service.fetch(request())).status, 503)
+})
+
+test('club entry works independently of feedback, and rotation rejects the old pass', async () => {
+  const settings = { ...cfg, signingKey: 'local-only' }
+  let calls = 0
+  async function post(payload: unknown, overrides = {}, from = origin) {
+    return handle(
+      new Request('https://service.example/api/feedback', {
+        method: 'POST',
+        headers: { origin: from, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+      { ...settings, ...overrides },
+      async (r) => {
+        calls++
+        return r.method === 'GET' ? info() : receipt()
+      },
+    )
+  }
+  const join = { action: 'join', code }
+  for (const invalid of [
+    { action: 'join', code: 'wrong' },
+    { action: 'join', ticket: 'forged' },
+    { ...join, ticket: 'extra' },
+    { ...join, description: 'extra' },
+  ]) {
+    assert.equal((await post(invalid)).status, 403)
+  }
+  assert.equal((await post(join, {}, 'https://wrong.example')).status, 403)
+  assert.equal((await post(join, { signingKey: undefined })).status, 503)
+  assert.equal((await post(join, { code: '' })).status, 503)
+  const response = await post(join, { enabled: false, token: '' })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  const { ticket, result } = await response.json()
+  assert.equal(result, 'joined')
+  assert.match(ticket, /^[a-f0-9]{64}$/)
+  assert.equal((await post({ action: 'join', ticket })).status, 200)
+  const message = { ticket, category: 'idea', description: secret }
+  for (const patch of [{ code: 'new code' }, { signingKey: 'new key' }]) {
+    assert.equal((await post({ action: 'join', ticket }, patch)).status, 403)
+    assert.equal((await post(message, patch)).status, 403)
+  }
+  assert.equal((await post(message, { enabled: false })).status, 503)
+  assert.equal(calls, 0)
+  assert.equal((await post(message)).status, 201)
+  assert.equal(calls, 2)
 })
