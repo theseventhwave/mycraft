@@ -65,10 +65,10 @@ export function board(data: unknown, more = false): View {
     const item = cardFrom(row)
     if (item === undefined) malformed = true
     if (!item) continue
-    cards.push(item.card)
     if (Number.isFinite(item.closed)) news.push(item)
+    else if (item.card.status !== 'released') cards.push(item.card)
   }
-  if (malformed && !cards.length) return { kind: 'unavailable' }
+  if (malformed && !cards.length && !news.length) return { kind: 'unavailable' }
   news.sort((a, b) => b.closed - a.closed)
   return { kind: 'board', cards, news: news.slice(0, 5).map((item) => item.card), more }
 }

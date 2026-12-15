@@ -91,9 +91,9 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       <div role="status" id="notice" hidden></div>
       <button class="primary" id="write"></button>
       <div class="row" id="boards">
-        <button id="ideas">Ideas</button><button id="news">What’s new</button>
+        <button id="news">What’s new</button><button id="ideas">Ideas</button>
       </div>
-      <div id="cards" tabindex="0" role="region" aria-label="Idea cards" aria-live="polite"></div>
+      <div id="cards" tabindex="0" role="region" aria-live="polite"></div>
       <button id="back">Back</button>`,
       exit,
     )
@@ -128,6 +128,7 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
     async function show(recent: boolean) {
       ideas.setAttribute('aria-pressed', String(!recent))
       news.setAttribute('aria-pressed', String(recent))
+      cards.setAttribute('aria-labelledby', recent ? 'news' : 'ideas')
       cards.textContent = 'Loading…'
       const result = await board.open(fetch)
       if (!cards.isConnected || news.getAttribute('aria-pressed') !== String(recent)) return
@@ -135,7 +136,7 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
         cards.textContent =
           result.kind === 'slow'
             ? 'The board is busy. Please check back later.'
-            : 'Ideas are unavailable right now.'
+            : 'The board is unavailable right now.'
         return
       }
       cards.replaceChildren()
@@ -159,11 +160,11 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
         article.querySelector('p')!.textContent = card.summary
         cards.append(article)
       }
-      if (result.more) cards.append('Showing recent ideas.')
+      if (result.more && !recent) cards.append('Showing recent ideas.')
     }
     ideas.onclick = () => show(false)
     news.onclick = () => show(true)
-    void show(false)
+    void show(true)
   }
   function discard() {
     composer.discard()

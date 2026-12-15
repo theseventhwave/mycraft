@@ -357,7 +357,7 @@ test('public issue metadata, comments, outside authors, PRs and ambiguous cards 
   assert.deepEqual(board([]), empty)
 })
 
-test('only a manual released label means ready, recent closed releases fill What’s new', () => {
+test('released cards only appear in What’s new, limited to the five latest closed releases', () => {
   const close = (i: number) => ({
     ...issue('Card ' + i + ' | Text', 'released'),
     number: i,
@@ -371,8 +371,12 @@ test('only a manual released label means ready, recent closed releases fill What
     ...cards,
   ])
   assert.ok(feed.kind === 'board')
-  assert.equal(feed.cards[0].status, 'planned')
-  assert.equal(feed.cards[1].status, 'released')
+  assert.deepEqual(feed.cards, [card])
+  assert.deepEqual(board([issue(line, 'released')]), empty)
+  assert.deepEqual(board([null, close(1)]), {
+    ...empty,
+    news: [{ title: 'Card 1', summary: 'Text', status: 'released' }],
+  })
   assert.deepEqual(
     feed.news.map((c) => c.title),
     [7, 6, 5, 4, 3].map((n) => 'Card ' + n),

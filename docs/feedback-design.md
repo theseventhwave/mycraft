@@ -55,7 +55,7 @@ Blue flowers | Grow blue flowers in your garden.
 | `building`    | Building      |
 | `released`    | Ready to play |
 
-**What's new** lists up to five released, closed cards ordered by GitHub's closure time. Closure time is a convenient sorting hint. Closing a ticket or merging code alone never marks it released. A player in an old tab may need to save and reopen to try a change. Never force a reload.
+**What's new** opens by default and lists up to five released, closed cards ordered by GitHub's closure time. **Ideas** shows new ideas, suggestions under consideration, planned features and work in progress. Released cards never appear in Ideas. Closure time is a convenient sorting hint. Closing a ticket or merging code alone never marks it released. A player in an old tab may need to save and reopen to try a change. Never force a reload.
 
 **Trust decision.** The owner and trusted maintainers are responsible for the text and status. While the label remains, edits become visible on the next fresh read without reapproval. An outside issue author could edit their own issue later, so the game limits cards to issues opened by the repository owner. Create a separate owner-authored issue when curating an outside suggestion. Revisit this if the group of maintainers grows.
 
@@ -78,7 +78,7 @@ show text literally, never render HTML or Markdown
 
 - Bound the small club board to the 100 most recently updated matching entries. If GitHub [reports more](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api), show “Showing recent ideas.” Remove the label from older cards to keep the list manageable.
 - [GitHub's anonymous limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) is 60 requests per hour per public IP. Devices on the same Wi-Fi share it. Reuse only the filtered result in memory for ten minutes per browser tab. Two continuously used tabs would normally need about 12 successful reads per hour combined. Reloading clears the cache.
-- A label edit, removal or rename takes effect on the next fresh read, subject to GitHub caching. Previously public copies cannot be recalled. After cache expiry, a failed read shows **Ideas are unavailable right now**. An empty successful list clears old cards. Invalid responses never replace the menu or prompt a reload.
+- A label edit, removal or rename takes effect on the next fresh read, subject to GitHub caching. Previously public copies cannot be recalled. After cache expiry, a failed read shows **The board is unavailable right now**. An empty successful list clears old cards. Invalid responses never replace the menu or prompt a reload.
 - Give requests an eight-second timeout. Wait at least one minute before allowing another read after failure. Respect a longer rate-limit reset or retry interval. Retry only on a later visit. A board failure never blocks sending.
 
 ## Sending privately
