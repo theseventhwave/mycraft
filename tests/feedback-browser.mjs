@@ -402,7 +402,7 @@ try {
   await click('check')
   activeCode = 'second'
   await click('send')
-  await p.getByText(/reload this same tab/).waitFor()
+  await p.getByText(/another tab, try Send again.*reload this same tab/).waitFor()
   const seedTab = await context.newPage()
   await seedTab.goto(origin + '/mycraft/?seed=Waiting')
   await seedTab.getByText('Please enter the current club code.').waitFor()
@@ -471,15 +471,38 @@ try {
   await p.getByText('Sent for review', { exact: true }).waitFor()
   assert.equal(writes.length, beforeRotation + 2)
   assert.equal(await stored(), null)
+  await click('back')
+  await click('write')
+  await p.fill('#description', 'Paused while playing')
+  await click('check')
+  enabled = false
+  await click('send')
+  await p.getByText(/Sending is paused/).waitFor()
+  assert.ok(await p.isDisabled('#send'))
+  await click('back')
+  assert.ok(await p.isDisabled('#check'))
+  assert.equal(await p.inputValue('#description'), 'Paused while playing')
+  assert.match(await p.innerText('#storage'), /Sending is paused/)
+  await click('back')
+  assert.match(await p.innerText('#notice'), /Sending is paused/)
+  assert.equal(writes.length, beforeRotation + 2)
+  await click('write')
+  await click('discard')
+  enabled = true
 
-  // Release an old successful response only after another tab has saved
-  // a newer pass. Test both remembered access and manual code entry.
+  // Both tabs receive a successful join across a rotation. Neither
+  // reply order should leave the expired pass in use or in storage.
   const pass = () => p.evaluate(() => localStorage.getItem('mycraft.club.v1'))
-  for (const manual of [false, true]) {
+  for (const [manual, oldFirst] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ]) {
     const old = await pass()
     if (manual) await p.evaluate(() => localStorage.removeItem('mycraft.club.v1'))
     const slow = await context.newPage()
     const pending = (delayJoin = Promise.withResolvers())
+    const newer = Promise.withResolvers()
     const joined = once(server, 'joined', { signal: AbortSignal.timeout(8000) })
     try {
       await slow.goto(origin + '/mycraft/')
@@ -492,14 +515,36 @@ try {
       await p.reload()
       await p.waitForSelector('#club:enabled')
       await p.fill('#club', activeCode)
+      delayJoin = newer
+      const accepted = once(server, 'joined', { signal: AbortSignal.timeout(8000) })
       await click('enter')
+      await accepted
+      if (oldFirst) {
+        pending.resolve()
+        await slow.waitForSelector('#new', { timeout: 8000 })
+        assert.equal(await pass(), old)
+      }
+      newer.resolve()
       await p.waitForSelector('#new')
       const current = await pass()
       assert.ok(current && current !== old)
       pending.resolve()
       await slow.waitForSelector('#new', { timeout: 8000 })
       assert.equal(await pass(), current)
+      const count = writes.length
+      await click('feedback')
+      await click('write')
+      await p.fill('#description', 'After rotation')
+      await click('check')
+      await click('send')
+      await p.getByText('Sent for review', { exact: true }).waitFor()
+      assert.equal(writes.length, count + 1)
+      const third = await context.newPage()
+      await third.goto(origin + '/mycraft/')
+      await third.waitForSelector('#new', { timeout: 8000 })
+      await third.close()
     } finally {
+      newer.resolve()
       pending.resolve()
       await slow.close()
     }
@@ -515,6 +560,7 @@ try {
       }
     }
   })
+  const beforeReadOnly = writes.length
   const readOnly = await pass()
   activeCode = 'read-only'
   await p.reload()
@@ -528,7 +574,7 @@ try {
   await click('send')
   await p.getByText('Sent for review', { exact: true }).waitFor()
   assert.equal(await pass(), readOnly)
-  assert.equal(writes.length, beforeRotation + 3)
+  assert.equal(writes.length, beforeReadOnly + 1)
   activeCode = 'sprout'
   await p.addInitScript(() => {
     for (const key of ['sessionStorage', 'localStorage'])
@@ -557,7 +603,7 @@ try {
   activeCode = 'sprout'
   await click('send')
   await p.getByText('Sent for review', { exact: true }).waitFor()
-  assert.equal(writes.length, beforeRotation + 4)
+  assert.equal(writes.length, beforeReadOnly + 2)
   assert.deepEqual(errors, [])
   console.log(
     'Feedback passed: curated board, CORS refusal and receipt, interrupted send, discard, pause and save.',

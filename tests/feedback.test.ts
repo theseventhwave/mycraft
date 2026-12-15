@@ -121,8 +121,8 @@ test('bad input and missing settings make no GitHub requests', async () => {
   for (const body of ['{', ' '.repeat(4096) + req.body])
     assert.equal(await submit({ ...req, body }, cfg, send), 'invalid')
   assert.equal(await submit({ ...req, origin: 'https://other.example' }, cfg, send), 'locked')
+  assert.equal(await submit(req, { ...cfg, enabled: false }, send), 'paused')
   for (const patch of [
-    { enabled: false },
     { code: '' },
     { token: '' },
     { inbox: { ...repo, ownerId: 0 } },
@@ -719,7 +719,9 @@ test('club entry works independently of feedback, and rotation rejects the old p
     assert.equal((await post({ action: 'join', ticket }, patch)).status, 403)
     assert.equal((await post(message, patch)).status, 403)
   }
-  assert.equal((await post(message, { enabled: false })).status, 503)
+  const pause = await post(message, { enabled: false })
+  assert.equal(pause.status, 503)
+  assert.deepEqual(await pause.json(), { result: 'paused' })
   assert.equal(calls, 0)
   assert.equal((await post(message)).status, 201)
   assert.equal(calls, 2)

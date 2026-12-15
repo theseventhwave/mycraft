@@ -40,6 +40,40 @@ function replacePass(previous: string, value: string) {
   }
 }
 
+export function pauseFeedback() {
+  feedbackEnabled = false
+}
+
+type Credentials = { code: string } | { ticket: string }
+const rateLimited = new Error('Rate limited')
+
+// Only a definite rejection returns null. Outages leave saved passes alone.
+async function join(credentials: Credentials) {
+  const response = await fetch(
+    new Request(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'join', ...credentials }),
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    }),
+  )
+  if (response.status === 429) throw rateLimited
+  const data = await response.json()
+  if (response.status === 403 && data.result === 'locked') return null
+  if (
+    response.status !== 200 ||
+    data.result !== 'joined' ||
+    typeof data.ticket !== 'string' ||
+    !passPattern.test(data.ticket)
+  )
+    throw Error()
+  return { ticket: data.ticket as string, feedback: data.feedback === true }
+}
+
 export function enterClub(start: () => void) {
   // Only a standalone loopback checkout can run without a service.
   if (local && !url) return start()
@@ -86,57 +120,45 @@ export function enterClub(start: () => void) {
     },
     { signal },
   )
-  async function check(credentials: { code: string } | { ticket: string }) {
+  async function check(credentials: Credentials) {
     if (button.disabled) return
     const previous = 'ticket' in credentials ? credentials.ticket : savedPass()
     observed = previous
     input.disabled = button.disabled = true
     message.textContent = 'Checking club access…'
     try {
-      const response = await fetch(
-        new Request(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'join', ...credentials }),
-          credentials: 'omit',
-          referrerPolicy: 'no-referrer',
-          cache: 'no-store',
-          redirect: 'error',
-          signal: AbortSignal.timeout(8000),
-        }),
-      )
-      if (response.status === 429) {
-        message.textContent = 'Too many tries. Wait a minute and try again.'
-      } else {
-        const data = await response.json()
-        if (
-          response.status === 200 &&
-          data.result === 'joined' &&
-          typeof data.ticket === 'string' &&
-          passPattern.test(data.ticket)
-        ) {
-          feedbackEnabled = data.feedback === true
-          ticket = data.ticket
-          // A slow response must not replace another tab's newer pass.
-          if ('code' in credentials) replacePass(previous, ticket)
-          clear()
-          waiting.abort()
-          message.textContent = 'Opening MyCraft…'
-          start()
-          return
+      let joined = await join(credentials)
+      if (joined && 'code' in credentials) {
+        const current = savedPass()
+        // Two successful joins can straddle a code change. Reply order
+        // says nothing about which pass is valid. Only recheck on conflict.
+        if (current && current !== previous && current !== joined.ticket) {
+          observed = current
+          joined = (await join({ ticket: current })) ?? (await join({ ticket: joined.ticket }))
         }
-        if (response.status !== 403 || data.result !== 'locked') throw Error()
-        if ('ticket' in credentials) replacePass(credentials.ticket, '')
-        message.textContent =
-          'ticket' in credentials
-            ? 'Please enter the current club code.'
-            : 'That code didn’t work. Try again.'
+        if (joined && current !== joined.ticket) replacePass(current, joined.ticket)
       }
-    } catch {
+      if (joined) {
+        feedbackEnabled = joined.feedback
+        ticket = joined.ticket
+        clear()
+        waiting.abort()
+        message.textContent = 'Opening MyCraft…'
+        start()
+        return
+      }
+      if ('ticket' in credentials) replacePass(credentials.ticket, '')
       message.textContent =
         'ticket' in credentials
-          ? 'Couldn’t check your saved access. Check your connection and reload.'
-          : 'Couldn’t check the code. Check your connection and try again.'
+          ? 'Please enter the current club code.'
+          : 'That code didn’t work. Try again.'
+    } catch (error) {
+      message.textContent =
+        error === rateLimited
+          ? 'Too many tries. Wait a minute and try again.'
+          : 'ticket' in credentials
+            ? 'Couldn’t check your saved access. Check your connection and reload.'
+            : 'Couldn’t check the code. Check your connection and try again.'
     }
     input.disabled = button.disabled = false
     input.focus()

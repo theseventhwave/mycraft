@@ -1,6 +1,6 @@
 export type Category = 'idea' | 'bug' | 'change'
 export type Draft = { category: Category; description: string; expected: string }
-export type Result = 'sent' | 'invalid' | 'locked' | 'slow' | 'unavailable' | 'uncertain'
+export type Result = 'sent' | 'invalid' | 'locked' | 'slow' | 'paused' | 'unavailable' | 'uncertain'
 const key = 'mycraft.feedback.v1'
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 const blank = (): Draft => ({ category: 'idea', description: '', expected: '' })
@@ -144,7 +144,7 @@ export async function postFeedback(
     if (
       (response.status === 403 && result === 'locked') ||
       (response.status === 400 && result === 'invalid') ||
-      (response.status === 503 && result === 'unavailable')
+      (response.status === 503 && (result === 'unavailable' || result === 'paused'))
     )
       return result
   } catch {

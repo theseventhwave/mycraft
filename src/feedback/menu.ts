@@ -1,6 +1,6 @@
 import { icons } from '../art.ts'
 import { CRYSTAL, DAISY, GRASS, BRICK, PLANK } from '../blocks.ts'
-import { endpoint, clubTicket, feedbackEnabled as enabled } from '../club.ts'
+import { endpoint, clubTicket, feedbackEnabled as enabled, pauseFeedback } from '../club.ts'
 import { BoardReader } from './board.ts'
 import { Composer, postFeedback, type Category, type Result } from './composer.ts'
 import './menu.css'
@@ -21,7 +21,8 @@ const categories = {
 }
 const messages: Record<Result, string> = {
   locked:
-    'Save your world, then reload this same tab and enter the new club code. Don’t close the tab.',
+    'If you entered the new code in another tab, try Send again. Still stuck? Save your world, then reload this same tab and enter the new club code. Don’t close the tab.',
+  paused: '',
   invalid: 'Check your message. Use short, plain text.',
   slow: 'Please wait a little before trying again.',
   unavailable: 'Your message wasn’t sent. Please try again later.',
@@ -58,7 +59,7 @@ function deliveryNotice(composer: Composer) {
     message = 'Copy your message first. ' + message
   if (composer.possible) {
     if (!lastResult || lastResult === 'uncertain') return messages.uncertain
-    const hint = lastResult === 'unavailable' ? '' : ' ' + message
+    const hint = !message || lastResult === 'unavailable' ? '' : ' ' + message
     return (
       'This try failed.' +
       hint +
@@ -245,8 +246,8 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
     const send = get('#send')
     function update() {
       send.textContent = composer.busy ? 'Sending…' : composer.possible ? 'Send again' : 'Send'
-      send.disabled = composer.busy || !clubTicket()
-      const notice = deliveryNotice(composer)
+      send.disabled = composer.busy || !enabled || !clubTicket()
+      const notice = [deliveryNotice(composer), pauseNotice(composer)].filter(Boolean).join(' ')
       get('#reply').textContent = composer.possible ? '' : notice
       get('#warning').textContent = [
         composer.possible ? notice : '',
@@ -273,6 +274,7 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
         if (send.isConnected) feedbackMenu(root, exit)
         return
       }
+      if (result === 'paused') pauseFeedback()
       lastResult = result
       // The player may have left, or a save conflict may have taken over.
       if (!send.isConnected) return

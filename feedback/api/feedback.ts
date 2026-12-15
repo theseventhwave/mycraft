@@ -12,7 +12,7 @@ type Settings = {
   signingKey?: string
 }
 type Attempt = { origin: string; body: string }
-type Result = 'sent' | 'invalid' | 'locked' | 'slow' | 'unavailable' | 'uncertain'
+type Result = 'sent' | 'invalid' | 'locked' | 'slow' | 'paused' | 'unavailable' | 'uncertain'
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -148,7 +148,7 @@ export async function submit(
       (exact(data, ['action', 'ticket']) && data.ticket === ticket)
     return valid ? { result: 'joined', ticket, feedback: cfg.enabled } : 'locked'
   }
-  if (!cfg.enabled) return 'unavailable'
+  if (!cfg.enabled) return 'paused'
   if (!record(data)) return 'locked'
   const credential = 'ticket' in data ? 'ticket' : 'code'
   if (credential === 'ticket') {
@@ -234,6 +234,7 @@ export async function handle(request: Request, cfg: Settings, send: Exchange = f
     invalid: 400,
     locked: 403,
     slow: 429,
+    paused: 503,
     unavailable: 503,
     uncertain: 502,
   }[result]
