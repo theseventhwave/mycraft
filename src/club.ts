@@ -10,18 +10,33 @@ export const endpoint =
 const key = 'mycraft.club.v1'
 const passPattern = /^[a-f0-9]{64}$/
 let ticket = ''
+let failedReplacement = ''
 export let feedbackEnabled = false
-export function clubTicket() {
-  return ticket
+
+function savedPass() {
+  try {
+    const value = localStorage.getItem(key)
+    return value && passPattern.test(value) ? value : ''
+  } catch {
+    return ''
+  }
 }
 
-function remember(value: string, previous?: string) {
-  ticket = value
+export function clubTicket() {
+  // Another tab may have joined since this game started. The server
+  // validates the pass on Send, even when it came from shared storage.
+  const saved = savedPass()
+  return saved && saved !== failedReplacement ? saved : ticket
+}
+
+function replacePass(previous: string, value: string) {
   try {
+    if (savedPass() !== previous) return
     if (value) localStorage.setItem(key, value)
-    else if (previous && localStorage.getItem(key) === previous) localStorage.removeItem(key)
+    else localStorage.removeItem(key)
   } catch {
-    /* This page can still play without storage. */
+    // A read-only store may still contain a rejected pass.
+    if (value) failedReplacement = previous
   }
 }
 
@@ -51,9 +66,30 @@ export function enterClub(start: () => void) {
   const clear = () => {
     input.value = ''
   }
-  window.addEventListener('pagehide', clear)
+  const waiting = new AbortController()
+  const { signal } = waiting
+  let observed = ''
+  function checkSaved() {
+    if (button.disabled) return
+    const saved = savedPass()
+    if (saved === observed) return
+    observed = saved
+    if (saved) void check({ ticket: saved })
+  }
+  window.addEventListener('pagehide', clear, { signal })
+  window.addEventListener('pageshow', checkSaved, { signal })
+  window.addEventListener('focus', checkSaved, { signal })
+  window.addEventListener(
+    'storage',
+    (event) => {
+      if (event.key === key || event.key === null) checkSaved()
+    },
+    { signal },
+  )
   async function check(credentials: { code: string } | { ticket: string }) {
     if (button.disabled) return
+    const previous = 'ticket' in credentials ? credentials.ticket : savedPass()
+    observed = previous
     input.disabled = button.disabled = true
     message.textContent = 'Checking club access…'
     try {
@@ -80,15 +116,17 @@ export function enterClub(start: () => void) {
           passPattern.test(data.ticket)
         ) {
           feedbackEnabled = data.feedback === true
-          remember(data.ticket)
+          ticket = data.ticket
+          // A slow response must not replace another tab's newer pass.
+          if ('code' in credentials) replacePass(previous, ticket)
           clear()
-          window.removeEventListener('pagehide', clear)
+          waiting.abort()
           message.textContent = 'Opening MyCraft…'
           start()
           return
         }
         if (response.status !== 403 || data.result !== 'locked') throw Error()
-        if ('ticket' in credentials) remember('', credentials.ticket)
+        if ('ticket' in credentials) replacePass(credentials.ticket, '')
         message.textContent =
           'ticket' in credentials
             ? 'Please enter the current club code.'
@@ -103,6 +141,8 @@ export function enterClub(start: () => void) {
     input.disabled = button.disabled = false
     input.focus()
     input.select()
+    // Storage events may have arrived while this request was pending.
+    checkSaved()
   }
   form.onsubmit = (e) => {
     e.preventDefault()
@@ -110,11 +150,5 @@ export function enterClub(start: () => void) {
     if (code) void check({ code })
     else input.focus()
   }
-  let saved
-  try {
-    saved = localStorage.getItem(key)
-  } catch {
-    /* Storage denied. */
-  }
-  if (saved && passPattern.test(saved)) void check({ ticket: saved })
+  checkSaved()
 }

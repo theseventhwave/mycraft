@@ -20,6 +20,10 @@ The server accepts a join request with a code or a remembered pass. It returns a
 
 Remember access in local storage for this browser profile, separate from drafts and world data. Anyone with this profile can play and send. With blocked storage, joining lasts for this page. Other sites on the same Pages origin can read browser storage. Treat the pass as a shared credential. The code and pass stay out of URLs, logs, saves and public builds. This deters casual visitors. The game files on Pages and public issues remain accessible.
 
+When another tab joins, a waiting entry screen checks the new pass with the server. An open game uses the current pass on the next explicit **Send**. It never restarts or resends automatically. A successful pass check leaves storage alone. A code entry only saves its pass if the stored value is unchanged since the request began.
+
+If sending fails because the code changed, save the world and reload **the same tab** to enter the new code. Closing the tab can lose the draft. If draft storage failed, copy the message first. When submissions are paused, the board and draft editor explain the pause. Players can still read or discard a draft and reload the same tab when sending resumes.
+
 | Step     | Player experience                                                                                                                           |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Choose   | **I have an idea**, **Something is broken** or **Something could be better**.                                                               |

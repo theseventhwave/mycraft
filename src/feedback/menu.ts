@@ -20,7 +20,8 @@ const categories = {
   change: 'Something could be better',
 }
 const messages: Record<Result, string> = {
-  locked: 'Save your world and reopen MyCraft to enter the current club code.',
+  locked:
+    'Save your world, then reload this same tab and enter the new club code. Don’t close the tab.',
   invalid: 'Check your message. Use short, plain text.',
   slow: 'Please wait a little before trying again.',
   unavailable: 'Your message wasn’t sent. Please try again later.',
@@ -30,8 +31,15 @@ const messages: Record<Result, string> = {
 const privacy = 'An adult will read this. Leave out your name, school and contact details.'
 const storageWarning = 'Draft storage isn’t working. Changes may be lost and old drafts may return.'
 let lastResult: Result | undefined
-
 let pendingSend: Promise<unknown> | undefined
+
+function pauseNotice(composer: Composer) {
+  if (enabled) return ''
+  const copy = composer.storageFailed ? 'Copy your message first. ' : ''
+  return (
+    'Sending is paused. ' + copy + 'When sending resumes, save your world and reload this same tab.'
+  )
+}
 
 // Reopen from current tab storage after a history navigation. A cached
 // document must retain neither a filled form nor a live send callback.
@@ -45,16 +53,19 @@ export function hideFeedback() {
 
 function deliveryNotice(composer: Composer) {
   if (composer.busy) return ''
+  let message = lastResult ? messages[lastResult] : ''
+  if (lastResult === 'locked' && composer.storageFailed)
+    message = 'Copy your message first. ' + message
   if (composer.possible) {
     if (!lastResult || lastResult === 'uncertain') return messages.uncertain
-    const hint = lastResult === 'unavailable' ? '' : ' ' + messages[lastResult]
+    const hint = lastResult === 'unavailable' ? '' : ' ' + message
     return (
       'This try failed.' +
       hint +
       ' An earlier message may have arrived. Sending again might make a copy.'
     )
   }
-  return lastResult === 'sent' ? 'Sent for review' : lastResult ? messages[lastResult] : ''
+  return lastResult === 'sent' ? 'Sent for review' : message
 }
 
 export function feedbackMenu(root: HTMLElement, exit: () => void) {
@@ -99,9 +110,14 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
             ? 'Share feedback'
             : 'Sending is off'
       const note = get('#notice')
-      note.textContent = deliveryNotice(composer)
-      note.hidden = !note.textContent && !composer.storageFailed
-      if (composer.storageFailed) note.textContent += ' ' + storageWarning
+      note.textContent = [
+        deliveryNotice(composer),
+        composer.storageFailed ? storageWarning : '',
+        draft ? pauseNotice(composer) : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+      note.hidden = !note.textContent
     }
     updateBoard()
     pendingSend?.then(updateBoard)
@@ -188,9 +204,12 @@ export function feedbackMenu(root: HTMLElement, exit: () => void) {
       get('#count').textContent = text.value.length + ' / 400'
       get('#countExpected').textContent = expected.value.length + ' / 200'
       get('#check').disabled = !enabled || !text.value.trim() || (bug && !expected.value.trim())
-      get('#storage').textContent = composer.storageFailed
-        ? storageWarning
-        : 'Use Discard before sharing this device.'
+      get('#storage').textContent = [
+        composer.storageFailed ? storageWarning : 'Use Discard before sharing this device.',
+        pauseNotice(composer),
+      ]
+        .filter(Boolean)
+        .join(' ')
     }
     for (const field of [category, text, expected])
       field.oninput = () => {
